@@ -112,7 +112,7 @@ fn create_root(files: &[&str]) -> TempDir {
 
 /// Creates the arguments of a run with every root, the test threads, and no limit.
 fn create_args() -> WalkWorkArgs {
-    WalkWorkArgs { roots: Vec::new(), threads_walk: THREADS, threads_read: THREADS, threads_work: THREADS, overwrite: false, limit: None }
+    WalkWorkArgs { roots: Vec::new(), threads_io: THREADS, threads_work: THREADS, overwrite: false, limit: None }
 }
 
 /// Sorted copy of the paths.
@@ -190,6 +190,16 @@ fn max_read_queued_processes_every_file() {
     let work = TextFiles::default();
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).max_read_queued(1).run();
+
+    assert_eq!(finished_records(&work), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+}
+
+#[test]
+fn walk_waiting_on_full_read_queue_lends_its_io_thread() {
+    let dir = create_root(&["a.txt", "b.txt", "c.txt", "d.txt"]);
+    let work = TextFiles::default();
+
+    work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { threads_io: NonZeroUsize::MIN, ..create_args() }).max_read_queued(1).run();
 
     assert_eq!(finished_records(&work), ["a.txt", "b.txt", "c.txt", "d.txt"]);
 }
@@ -273,7 +283,7 @@ fn handled_file_is_not_queued() {
     let dir = create_root(&["a.txt"]);
     let work = TextFiles::default();
 
-    work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { threads_walk: NonZeroUsize::MIN, ..create_args() }).run();
+    work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { threads_io: NonZeroUsize::MIN, ..create_args() }).run();
 
     assert_eq!(work.read_queued.into_iter().collect::<Vec<_>>(), [0]);
     assert_eq!(work.work_queued.into_iter().collect::<Vec<_>>(), [0]);

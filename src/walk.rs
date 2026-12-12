@@ -8,12 +8,14 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use crossbeam_channel::Sender;
+use crossbeam_channel::TrySendError;
 use ignore::WalkBuilder;
 use ignore::WalkState;
 
 use crate::Task;
 use crate::Work;
 use crate::runs::Message;
+use crate::slots::Slots;
 use crate::tracking::Tracking;
 use crate::work::Queues;
 
@@ -78,6 +80,7 @@ pub(crate) struct Walker<'env, W: Work> {
     pub remaining: AtomicUsize,
     pub closed: AtomicBool,
     pub queues: Arc<Queues>,
+    pub slots: &'env Slots,
     pub tasks: Sender<Submitted>,
     pub messages: Sender<Message<W>>,
 }
@@ -183,7 +186,17 @@ impl<W: Work> Walker<'_, W> {
                     return WalkState::Quit;
                 }
                 self.queues.read.push();
-                if self.tasks.send(Submitted { root, task: task.clone() }).is_err() {
+                let sent = match self.tasks.try_send(Submitted { root, task: task.clone() }) {
+                    Ok(()) => true,
+                    Err(TrySendError::Full(submitted)) => {
+                        self.slots.give();
+                        let sent = self.tasks.send(submitted).is_ok();
+                        self.slots.take();
+                        sent
+                    }
+                    Err(TrySendError::Disconnected(_)) => false,
+                };
+                if !sent {
                     self.queues.read.pop();
                     self.closed.store(true, Ordering::Relaxed);
                     stopped.store(true, Ordering::Relaxed);

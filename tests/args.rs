@@ -22,16 +22,14 @@ fn parse(args: &[&str]) -> WalkWorkArgs {
 fn threads_default_to_cpu_count() {
     let run = parse(&[]);
 
-    assert_eq!(run.threads_walk, thread::available_parallelism().unwrap());
-    assert_eq!(run.threads_read, thread::available_parallelism().unwrap());
+    assert_eq!(run.threads_io, thread::available_parallelism().unwrap());
     assert_eq!(run.threads_work, thread::available_parallelism().unwrap());
 }
 
 #[test]
 fn last_threads_win() {
-    let run = parse(&["--threads-walk", "8", "--threads-walk", "2", "--threads-read", "8", "--threads-read", "3", "--threads-work", "8", "--threads-work", "4"]);
+    let run = parse(&["--threads-io", "8", "--threads-io", "3", "--threads-work", "8", "--threads-work", "4"]);
 
-    assert_eq!(run.threads_walk, NonZeroUsize::new(2).unwrap());
-    assert_eq!(run.threads_read, NonZeroUsize::new(3).unwrap());
+    assert_eq!(run.threads_io, NonZeroUsize::new(3).unwrap());
     assert_eq!(run.threads_work, NonZeroUsize::new(4).unwrap());
 }

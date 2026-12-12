@@ -2,7 +2,7 @@
 
 Walks folders in parallel, hands the files that need work to read threads and then to worker threads, and calls the work back with what happened.
 
-A run walks the roots one after the other, each with `--threads-walk` threads, reads the files with `--threads-read` threads, and processes what they read with `--threads-work` threads. For each root, the walk skips the files with a loaded record of the same size and submits the rest to the readers. Each reader hands the content of its file to the workers, so the disk reads and the processing have their own thread counts: few readers keep a hard disk from thrashing while every CPU processes. The calling thread collects the records each root gets and hands them back.
+A run walks the roots one after the other, reads the files, and processes what they read with `--threads-work` threads. The walk and the readers share `--threads-io` threads, so the disk never serves more than that many at once: the walk takes one in four, at least one, and the readers the rest. A walk thread waiting on a full read queue (`max_read_queued`) lends its thread to the readers, and the readers take every I/O thread once the walk ends. For each root, the walk skips the files with a loaded record of the same size and submits the rest to the readers. Each reader hands the content of its file to the workers, so the disk and the processing have their own thread counts: few I/O threads keep a hard disk from thrashing while every CPU processes. The calling thread collects the records each root gets and hands them back.
 
 ## Install
 
@@ -100,7 +100,7 @@ covers.walk(&platforms, &args)
 | `accept`                 | Takes only the files whose name the `fn` accepts                                                          |
 | `checkpoint_every`       | Calls `root_checkpointed` at this interval                                                                |
 | `checkpoint_every_files` | Calls `root_checkpointed` for a root once this many of its files were processed since its last checkpoint |
-| `max_read_queued`        | Holds at most this many files waiting for a reader; no limit without it                                   |
+| `max_read_queued`        | Holds at most this many files waiting for a reader, the walk lending its I/O threads while full; no limit without it |
 | `max_work_queued`        | Holds at most this many read files waiting for a worker; two per work thread without it                   |
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
@@ -137,8 +137,7 @@ struct Args {
 | Argument            | Does                                                                                     |
 | ------------------- | ---------------------------------------------------------------------------------------- |
 | `roots`             | Root folders to walk; a root is walked when its folder is inside one of them             |
-| `--threads-walk`    | Threads that list the files of a root, the CPU count by default; the last one given wins |
-| `--threads-read`    | Threads that read the files, the CPU count by default; the last one given wins           |
+| `--threads-io`      | Threads that list and read the files, shared by the walk and the readers, the CPU count by default; the last one given wins |
 | `--threads-work`    | Threads that process the files, the CPU count by default; the last one given wins        |
 | `-f`, `--overwrite` | Process files already done, even when their size is unchanged                            |
 | `-n`, `--limit`     | Process at most N files                                                                  |

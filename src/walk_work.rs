@@ -11,6 +11,7 @@ use crate::Work;
 use crate::runs::Checkpoints;
 use crate::runs::Message;
 use crate::runs::Runs;
+use crate::slots::Slots;
 use crate::walk::ReadFile;
 use crate::walk::Submitted;
 use crate::walk::Walker;
@@ -18,8 +19,9 @@ use crate::walk::resolve_folder;
 use crate::work::Queues;
 
 const WORK_QUEUED_PER_WORKER: usize = 2;
+const IO_THREADS_PER_WALK_THREAD: usize = 4;
 
-/// Settings of a run, created by `Work::walk`: walk threads that list the files of each selected root and submit the ones that need work, read threads that read them, worker threads that process them, and the calling thread that hands the records back.
+/// Settings of a run, created by `Work::walk`: I/O threads shared by the walk, that lists the files of each selected root and submits the ones that need work, and the readers that read them; worker threads that process them; and the calling thread that hands the records back.
 pub struct WalkWork<'env, W: Work> {
     work: &'env W,
     roots: &'env [&'env W::Root],
@@ -64,7 +66,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
         WalkWork { checkpoint_files: Some(count), ..self }
     }
 
-    /// Holds at most this many files waiting for a reader: the walk waits while the queue is full. Without it the queue has no limit.
+    /// Holds at most this many files waiting for a reader: the walk waits while the queue is full, and lends its I/O threads to the readers meanwhile. Without it the queue has no limit.
     pub fn max_read_queued(self, count: usize) -> Self {
         WalkWork { max_read_queued: Some(count), ..self }
     }
@@ -74,10 +76,13 @@ impl<'env, W: Work> WalkWork<'env, W> {
         WalkWork { max_work_queued: Some(count), ..self }
     }
 
-    /// Runs the walk, the readers and the workers on their own threads and hands the records back on the calling thread, until every root ends.
+    /// Runs the walk, the readers and the workers on their own threads and hands the records back on the calling thread, until every root ends. The walk takes one I/O thread in four, at least one, and the readers the rest; a walk thread waiting on a full read queue lends its thread to the readers, and the readers take every I/O thread once the walk ends.
     pub fn run(self) {
         let selection: Vec<PathBuf> = self.args.roots.iter().map(|root| resolve_folder(root)).collect();
         let queues = Arc::new(Queues::default());
+        let threads_io = self.args.threads_io.get();
+        let threads_walk = NonZeroUsize::new(threads_io / IO_THREADS_PER_WALK_THREAD).unwrap_or(NonZeroUsize::MIN);
+        let slots = Slots::new(threads_io, threads_io - threads_walk.get());
         thread::scope(|scope| {
             // channels
             let (tasks_sender, tasks_receiver) = match self.max_read_queued {
@@ -95,18 +100,25 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 folders: self.folders,
                 extensions: self.extensions,
                 accept: self.accept,
-                threads: self.args.threads_walk,
+                threads: threads_walk,
                 overwrite: self.args.overwrite,
                 remaining: AtomicUsize::new(self.args.limit.map_or(usize::MAX, NonZeroUsize::get)),
                 closed: AtomicBool::new(false),
                 queues: Arc::clone(&queues),
+                slots: &slots,
                 tasks: tasks_sender,
                 messages: messages_sender.clone(),
             };
-            scope.spawn(move || walker.walk_roots());
+            let slots = &slots;
+            scope.spawn(move || {
+                walker.walk_roots();
+                for _ in 0..threads_walk.get() {
+                    slots.give();
+                }
+            });
 
             // read
-            for _ in 0..self.args.threads_read.get() {
+            for _ in 0..threads_io {
                 let work = self.work;
                 let tasks = tasks_receiver.clone();
                 let files = files_sender.clone();
@@ -115,7 +127,10 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 scope.spawn(move || {
                     for Submitted { root, task } in tasks {
                         queues.read.pop();
-                        match work.read(&task) {
+                        slots.take();
+                        let read = work.read(&task);
+                        slots.give();
+                        match read {
                             Ok(content) => {
                                 queues.work.push();
                                 if files.send(ReadFile { root, task, content }).is_err() {

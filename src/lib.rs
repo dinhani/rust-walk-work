@@ -1,5 +1,6 @@
 mod args;
 mod runs;
+mod slots;
 mod tracking;
 mod walk;
 mod walk_work;
