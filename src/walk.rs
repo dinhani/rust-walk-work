@@ -71,13 +71,20 @@ impl Files {
 /// What the walk of a root found, from the files an earlier run saved.
 pub struct Walk<S> {
     /// Files submitted to the workers.
-    pub queued: usize,
+    pub(crate) queued: usize,
     /// Saved files the walk did not find, removed because it listed every file.
     pub removed: usize,
     /// Saved files the walk did not find, kept because it did not list every file.
     pub kept_missing: usize,
     /// Saved files to keep.
     pub kept: Vec<SavedFile<S>>,
+}
+
+impl<S> Walk<S> {
+    /// Tells whether the walk submitted files to the workers or removed saved files.
+    pub fn changed(&self) -> bool {
+        self.queued > 0 || self.removed > 0
+    }
 }
 
 /// How much of a root a walk listed.

@@ -103,10 +103,11 @@ thread::scope(|scope| {
 
 | Field          | Holds                                                                                  |
 | -------------- | -------------------------------------------------------------------------------------- |
-| `queued`       | Files submitted to the workers                                                         |
 | `removed`      | Saved files not found, removed because the walk listed every file                      |
 | `kept_missing` | Saved files not found, kept because the walk did not list every file (failed entry, limit) |
 | `kept`         | Saved files to keep, as `SavedFile`                                                    |
+
+`changed()` tells whether the walk submitted files to the workers or removed saved files.
 
 ## Arguments
 

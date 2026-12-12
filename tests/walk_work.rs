@@ -214,7 +214,7 @@ fn empty_root_finishes() {
 
     let events = run(create_walk_work(&work, &[&root]));
 
-    assert!(matches!(events.as_slice(), [Event::Finished { root: 0, walk }] if walk.queued == 0));
+    assert!(matches!(events.as_slice(), [Event::Finished { root: 0, walk }] if !walk.changed()));
 }
 
 #[test]
