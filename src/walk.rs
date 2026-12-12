@@ -73,7 +73,7 @@ pub(crate) struct Walker<'env, W: Work> {
 }
 
 impl<W: Work> Walker<'_, W> {
-    /// Walks each selected root until the limit runs out or nobody listens, sending its walk, or calling `walk_failed` when its records could not be loaded.
+    /// Walks each selected root until the limit runs out or nobody listens, sending its walk, or calling `root_failed` when its records could not be loaded.
     pub fn walk_roots(&self) {
         for (root, value) in self.roots.iter().enumerate() {
             // stop
@@ -90,7 +90,7 @@ impl<W: Work> Walker<'_, W> {
             let tracking = match self.work.load(value) {
                 Ok(records) => Tracking::from_records::<W>(records, self.overwrite),
                 Err(error) => {
-                    self.work.walk_failed(value, error);
+                    self.work.root_failed(value, error);
                     continue;
                 }
             };
@@ -123,7 +123,7 @@ impl<W: Work> Walker<'_, W> {
                     Ok(found) => found,
                     Err(error) => {
                         failed.store(true, Ordering::Relaxed);
-                        self.work.walk_failed(value, error.into());
+                        self.work.root_failed(value, error.into());
                         return WalkState::Continue;
                     }
                 };
@@ -153,7 +153,7 @@ impl<W: Work> Walker<'_, W> {
                 });
                 if let Err(error) = read {
                     failed.store(true, Ordering::Relaxed);
-                    self.work.walk_failed(value, error.into());
+                    self.work.root_failed(value, error.into());
                     return WalkState::Continue;
                 }
                 task.relative.clear();
@@ -163,7 +163,7 @@ impl<W: Work> Walker<'_, W> {
 
                 // skip done
                 if tracking.mark_unchanged(&task.relative, task.size) {
-                    self.work.skipped(&task);
+                    self.work.file_skipped(&task);
                     return WalkState::Continue;
                 }
 

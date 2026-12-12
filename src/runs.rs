@@ -18,7 +18,7 @@ pub(crate) enum Message<W: Work> {
     Walked { root: usize, walk: Walk<W::Record> },
 }
 
-/// When the run calls `checkpoint`: every interval, and for a root once this many of its files were processed since its last checkpoint.
+/// When the run calls `root_checkpointed`: every interval, and for a root once this many of its files were processed since its last checkpoint.
 pub(crate) struct Checkpoints {
     pub every: Option<Duration>,
     pub files: Option<usize>,
@@ -37,7 +37,7 @@ impl<'env, W: Work> Runs<'env, W> {
         Runs { work, roots, runs: HashMap::new() }
     }
 
-    /// Receives the messages until the walker and every worker end, calling `checkpoint` every interval or file count and `finished` once a root ends.
+    /// Receives the messages until the walker and every worker end, calling `root_checkpointed` every interval or file count and `root_finished` once a root ends.
     pub fn collect(mut self, messages: &Receiver<Message<W>>, checkpoints: &Checkpoints) {
         let mut checkpointed = Instant::now();
         loop {
@@ -87,7 +87,7 @@ impl<'env, W: Work> Runs<'env, W> {
                 let changed = walk.queued > 0 || walk.removed > 0;
                 let mut records = walk.kept;
                 records.extend(added);
-                self.work.finished(self.roots[root], records, changed);
+                self.work.root_finished(self.roots[root], records, changed);
                 continue;
             }
 
@@ -102,7 +102,7 @@ impl<'env, W: Work> Runs<'env, W> {
     }
 }
 
-/// Progress of one root: what its walk found once it ended, the records processed, how many of them `checkpoint` already got, and how many submitted files came back.
+/// Progress of one root: what its walk found once it ended, the records processed, how many of them `root_checkpointed` already got, and how many submitted files came back.
 struct RootRun<R> {
     walk: Option<Walk<R>>,
     added: Vec<R>,
@@ -119,7 +119,7 @@ impl<R> RootRun<R> {
     /// Hands the records processed since the last checkpoint to `Work::checkpoint`, when there are any.
     fn checkpoint<W: Work<Record = R>>(&mut self, work: &W, root: &W::Root) {
         if self.checkpointed < self.added.len() {
-            work.checkpoint(root, &self.added[self.checkpointed..]);
+            work.root_checkpointed(root, &self.added[self.checkpointed..]);
             self.checkpointed = self.added.len();
         }
     }

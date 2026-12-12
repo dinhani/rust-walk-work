@@ -21,7 +21,7 @@ struct TextFiles {
     queued: boxcar::Vec<usize>,
     skipped: boxcar::Vec<String>,
     failed: boxcar::Vec<String>,
-    walk_failed: boxcar::Vec<PathBuf>,
+    root_failed: boxcar::Vec<PathBuf>,
     checkpoints: boxcar::Vec<Vec<String>>,
     finished: boxcar::Vec<Finished>,
 }
@@ -30,19 +30,19 @@ impl Work for TextFiles {
     type Root = PathBuf;
     type Record = String;
 
-    fn load(&self, root: &PathBuf) -> anyhow::Result<Vec<String>> {
-        if !root.exists() {
-            anyhow::bail!("root missing");
-        }
-        Ok(self.done.iter().map(|relative| relative.to_string()).collect())
-    }
-
     fn record_path(record: &String) -> &str {
         record
     }
 
     fn record_size(_record: &String) -> u64 {
         1
+    }
+
+    fn load(&self, root: &PathBuf) -> anyhow::Result<Vec<String>> {
+        if !root.exists() {
+            anyhow::bail!("root missing");
+        }
+        Ok(self.done.iter().map(|relative| relative.to_string()).collect())
     }
 
     fn work(&self, task: &Task) -> anyhow::Result<String> {
@@ -57,7 +57,7 @@ impl Work for TextFiles {
         Ok(task.relative.clone())
     }
 
-    fn skipped(&self, task: &Task) {
+    fn file_skipped(&self, task: &Task) {
         self.skipped.push(task.relative.clone());
     }
 
@@ -65,20 +65,20 @@ impl Work for TextFiles {
         self.failed.push(task.relative.clone());
     }
 
-    fn walk_failed(&self, root: &PathBuf, _error: anyhow::Error) {
-        self.walk_failed.push(root.clone());
+    fn root_failed(&self, root: &PathBuf, _error: anyhow::Error) {
+        self.root_failed.push(root.clone());
     }
 
-    fn checkpoint(&self, _root: &PathBuf, records: &[String]) {
+    fn root_checkpointed(&self, _root: &PathBuf, records: &[String]) {
         self.checkpoints.push(records.to_vec());
     }
 
-    fn finished(&self, root: &PathBuf, records: Vec<String>, changed: bool) {
+    fn root_finished(&self, root: &PathBuf, records: Vec<String>, changed: bool) {
         self.finished.push(Finished { root: root.clone(), records: sorted(records.iter()), changed });
     }
 }
 
-/// What `finished` got for a root: its sorted records and whether the walk changed any file.
+/// What `root_finished` got for a root: its sorted records and whether the walk changed any file.
 #[derive(Debug, PartialEq)]
 struct Finished {
     root: PathBuf,
@@ -265,7 +265,7 @@ fn load_error_fails_walk() {
 
     work.walk(&[&missing, &root], &create_args()).extensions(&["txt"]).run();
 
-    assert_eq!(work.walk_failed.into_iter().collect::<Vec<_>>(), [missing]);
+    assert_eq!(work.root_failed.into_iter().collect::<Vec<_>>(), [missing]);
     assert_eq!(work.finished[0].root, root);
 }
 

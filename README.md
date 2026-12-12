@@ -13,21 +13,21 @@ walk-work = { git = "https://github.com/dinhani/rust-walk-work", tag = "v0.1.0" 
 
 ## Usage
 
-The work is a `Work` trait implementation. Its records are what a run saves for each file, in the client's own type: `load` returns the ones saved before, `work` returns a new one, and `finished` gets them all back once the root ends.
+The work is a `Work` trait implementation. Its records are what a run saves for each file, in the client's own type: `load` returns the ones saved before, `work` returns a new one, and `root_finished` gets them all back once the root ends.
 
-| Item          | Runs on | Does                                                                                     |
-| ------------- | ------- | ---------------------------------------------------------------------------------------- |
-| `type Root`   |         | What a root is, such as a platform, with its folder as `AsRef<Path>`                     |
-| `type Record` |         | What a run saves for one file, such as a metadata row                                    |
-| `load`        | walk    | Returns the records saved before for a root                                              |
-| `record_path` | walk    | Returns the path of the file of a record, relative to the root                           |
-| `record_size` | walk    | Returns the size of the file of a record when it was saved                               |
-| `work`        | workers | Processes one file into its record                                                       |
-| `skipped`     | walk    | Gets a file with a record of the same size; optional                                     |
-| `file_failed` | workers | Gets a file that failed to process, with the error                                       |
-| `walk_failed` | walk    | Gets a root whose `load` failed, so it is not walked, or whose entry could not be read   |
-| `checkpoint`  | caller  | Gets the records processed since the last call, every `checkpoint_every`; optional       |
-| `finished`    | caller  | Gets the records of a root once its walk ended and every file came back                  |
+| Item                | Runs on | Does                                                                                   |
+| ------------------- | ------- | -------------------------------------------------------------------------------------- |
+| `type Root`         |         | What a root is, such as a platform, with its folder as `AsRef<Path>`                   |
+| `type Record`       |         | What a run saves for one file, such as a metadata row                                  |
+| `record_path`       | walk    | Returns the path of the file of a record, relative to the root                         |
+| `record_size`       | walk    | Returns the size of the file of a record when it was saved                             |
+| `load`              | walk    | Returns the records saved before for a root                                            |
+| `work`              | workers | Processes one file into its record                                                     |
+| `file_skipped`      | walk    | Gets a file with a record of the same size; optional                                   |
+| `file_failed`       | workers | Gets a file that failed to process, with the error                                     |
+| `root_failed`       | walk    | Gets a root whose `load` failed, so it is not walked, or whose entry could not be read |
+| `root_checkpointed` | caller  | Gets the records of a root processed since its last checkpoint; optional               |
+| `root_finished`     | caller  | Gets the records of a root once its walk ended and every file came back                |
 
 ```rust
 use walk_work::{Task, WalkWorkArgs, Work};
@@ -40,16 +40,16 @@ impl Work for CoverRendering {
     type Root = Platform;
     type Record = Cover;
 
-    fn load(&self, platform: &Platform) -> anyhow::Result<Vec<Cover>> {
-        platform.load_covers()
-    }
-
     fn record_path(cover: &Cover) -> &str {
         &cover.path
     }
 
     fn record_size(cover: &Cover) -> u64 {
         cover.size
+    }
+
+    fn load(&self, platform: &Platform) -> anyhow::Result<Vec<Cover>> {
+        platform.load_covers()
     }
 
     fn work(&self, task: &Task) -> anyhow::Result<Cover> {
@@ -60,15 +60,15 @@ impl Work for CoverRendering {
         error!(path = %task.path.display(), %error, "Rendering failed");
     }
 
-    fn walk_failed(&self, platform: &Platform, error: anyhow::Error) {
+    fn root_failed(&self, platform: &Platform, error: anyhow::Error) {
         error!(%platform, %error, "Walking failed");
     }
 
-    fn checkpoint(&self, platform: &Platform, covers: &[Cover]) {
+    fn root_checkpointed(&self, platform: &Platform, covers: &[Cover]) {
         platform.append_covers(covers);
     }
 
-    fn finished(&self, platform: &Platform, covers: Vec<Cover>, changed: bool) {
+    fn root_finished(&self, platform: &Platform, covers: Vec<Cover>, changed: bool) {
         if changed {
             platform.save_covers(&covers);
         }
@@ -86,14 +86,14 @@ covers.walk(&platforms, &args)
     .run();
 ```
 
-| Setting                  | Does                                                                                               |
-| ------------------------ | -------------------------------------------------------------------------------------------------- |
-| `folders`                | Walks only the root subfolders with these names, case ignored                                      |
-| `extensions`             | Takes only the files with these extensions, case ignored                                           |
-| `accept`                 | Takes only the files whose name the `fn` accepts                                                   |
-| `checkpoint_every`       | Calls `checkpoint` at this interval                                                                |
-| `checkpoint_every_files` | Calls `checkpoint` for a root once this many of its files were processed since its last checkpoint |
-| `max_queued`             | Holds at most this many files waiting for a worker; no limit without it                            |
+| Setting                  | Does                                                                                                      |
+| ------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `folders`                | Walks only the root subfolders with these names, case ignored                                             |
+| `extensions`             | Takes only the files with these extensions, case ignored                                                  |
+| `accept`                 | Takes only the files whose name the `fn` accepts                                                          |
+| `checkpoint_every`       | Calls `root_checkpointed` at this interval                                                                |
+| `checkpoint_every_files` | Calls `root_checkpointed` for a root once this many of its files were processed since its last checkpoint |
+| `max_queued`             | Holds at most this many files waiting for a worker; no limit without it                                   |
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 
@@ -103,7 +103,7 @@ covers.walk(&platforms, &args)
 
 The library does not catch panics: a panic in a `Work` method ends the run.
 
-`finished` gets:
+`root_finished` gets:
 
 | Argument  | Holds                                                                                                                                                        |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
