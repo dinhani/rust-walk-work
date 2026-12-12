@@ -3,22 +3,23 @@ use std::sync::atomic::Ordering;
 
 use hashbrown::HashMap;
 
-use crate::Saved;
-use crate::SavedFile;
+use crate::Work;
+use crate::walk::Walk;
 use crate::walk::WalkCoverage;
 
-/// Files an earlier run saved for a root, by path relative to the root, marked by the walk when found unchanged or replaced.
-pub(crate) struct Tracking<S> {
-    files: HashMap<String, Tracked<S>>,
+/// Records an earlier run saved for a root, by path relative to the root, marked by the walk when found unchanged or replaced.
+pub(crate) struct Tracking<R> {
+    files: HashMap<String, Tracked<R>>,
     overwrite: bool,
 }
 
-impl<S> Tracking<S> {
-    /// Creates the tracking of the saved files; with overwrite, every file found counts as replaced.
-    pub fn from_saved(saved: Saved<S>, overwrite: bool) -> Self {
-        let mut files = HashMap::with_capacity(saved.files.len());
-        for SavedFile { relative, size, data } in saved.files {
-            files.insert(relative, Tracked { size, data, seen: AtomicBool::new(false), replaced: AtomicBool::new(false) });
+impl<R> Tracking<R> {
+    /// Creates the tracking of the records; with overwrite, every file found counts as replaced.
+    pub fn from_records<W: Work<Record = R>>(records: Vec<R>, overwrite: bool) -> Self {
+        let mut files = HashMap::with_capacity(records.len());
+        for record in records {
+            let (relative, size) = (W::record_path(&record).to_owned(), W::record_size(&record));
+            files.insert(relative, Tracked { size, record, seen: AtomicBool::new(false), replaced: AtomicBool::new(false) });
         }
         Tracking { files, overwrite }
     }
@@ -36,32 +37,26 @@ impl<S> Tracking<S> {
         false
     }
 
-    /// Sums up the walk into the saved files to keep: the missing files are removed when it listed every file and kept otherwise, along with the files seen unchanged.
-    pub fn into_saved(self, queued: usize, coverage: WalkCoverage) -> Saved<S> {
-        // missing
-        let missing = self.files.values().filter(|tracked| tracked.is_missing()).count();
-        let (removed, kept_missing) = if coverage.partial() { (0, missing) } else { (missing, 0) };
+    /// Sums up the walk into the records to keep: the missing files are removed when it listed every file and kept otherwise, along with the files seen unchanged.
+    pub fn into_walk(self, queued: usize, coverage: WalkCoverage) -> Walk<R> {
+        // removed
+        let removed = if coverage.partial() { 0 } else { self.files.values().filter(|tracked| tracked.is_missing()).count() };
 
         // kept
-        let kept = self
-            .files
-            .into_iter()
-            .filter(|(_, tracked)| tracked.seen.load(Ordering::Relaxed) || (coverage.partial() && tracked.is_missing()))
-            .map(|(relative, tracked)| SavedFile { relative, size: tracked.size, data: tracked.data })
-            .collect();
-        Saved { files: kept, queued, removed, kept_missing }
+        let kept = self.files.into_values().filter(|tracked| tracked.seen.load(Ordering::Relaxed) || (coverage.partial() && tracked.is_missing())).map(|tracked| tracked.record).collect();
+        Walk { kept, removed, queued }
     }
 }
 
-/// Saved file with its size and data, marked by the walk.
-struct Tracked<S> {
+/// Record with the size of its file, marked by the walk.
+struct Tracked<R> {
     size: u64,
-    data: S,
+    record: R,
     seen: AtomicBool,
     replaced: AtomicBool,
 }
 
-impl<S> Tracked<S> {
+impl<R> Tracked<R> {
     /// Tells whether the walk did not find the file.
     fn is_missing(&self) -> bool {
         !self.seen.load(Ordering::Relaxed) && !self.replaced.load(Ordering::Relaxed)

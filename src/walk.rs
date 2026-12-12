@@ -15,7 +15,6 @@ use ignore::WalkBuilder;
 use ignore::WalkState;
 
 use crate::Event;
-use crate::Saved;
 use crate::Task;
 use crate::Work;
 use crate::events::Message;
@@ -24,6 +23,13 @@ use crate::work::Queue;
 use crate::work::error_from_panic;
 
 const PATH_CAPACITY: usize = 512;
+
+/// What the walk of a root found: the records to keep, how many missing files it removed, and how many files it submitted.
+pub(crate) struct Walk<R> {
+    pub kept: Vec<R>,
+    pub removed: usize,
+    pub queued: usize,
+}
 
 /// How much of a root a walk listed.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,10 +93,9 @@ impl<W: Work> Walker<'_, W> {
             }
 
             // load
-            let mut saved = Saved::new();
-            let loaded = panic::catch_unwind(AssertUnwindSafe(|| self.work.load(value, &mut saved))).unwrap_or_else(|payload| Err(error_from_panic(payload)));
+            let loaded = panic::catch_unwind(AssertUnwindSafe(|| self.work.load(value))).unwrap_or_else(|payload| Err(error_from_panic(payload)));
             let tracking = match loaded {
-                Ok(()) => Tracking::from_saved(saved, self.overwrite),
+                Ok(records) => Tracking::from_records::<W>(records, self.overwrite),
                 Err(error) => {
                     if self.messages.send(Message::Event(Event::WalkFailed { root, error })).is_err() {
                         return;
@@ -101,14 +106,14 @@ impl<W: Work> Walker<'_, W> {
 
             // walk
             let (queued, coverage) = self.walk_root(root, &folder, &tracking);
-            if self.messages.send(Message::Walked { root, saved: tracking.into_saved(queued, coverage) }).is_err() {
+            if self.messages.send(Message::Walked { root, walk: tracking.into_walk(queued, coverage) }).is_err() {
                 return;
             }
         }
     }
 
     /// Walks one root in parallel, skips the saved files with the same size, and submits the other files it takes while the limit allows; returns how many it submitted and how much of the root it listed.
-    fn walk_root(&self, root: usize, folder: &Path, tracking: &Tracking<W::Saved>) -> (usize, WalkCoverage) {
+    fn walk_root(&self, root: usize, folder: &Path, tracking: &Tracking<W::Record>) -> (usize, WalkCoverage) {
         // walk
         let (queued, failures, stopped) = (AtomicUsize::new(0), AtomicU64::new(0), AtomicBool::new(false));
         WalkBuilder::new(folder).standard_filters(false).hidden(true).threads(self.threads.get()).build_parallel().run(|| {

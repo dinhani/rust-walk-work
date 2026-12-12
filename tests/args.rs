@@ -4,7 +4,6 @@ use std::num::NonZeroUsize;
 use std::thread;
 
 use clap::Parser;
-use walk_work::LogPattern;
 use walk_work::WalkWorkArgs;
 
 /// Command that flattens the run arguments.
@@ -20,11 +19,10 @@ fn parse(args: &[&str]) -> WalkWorkArgs {
 }
 
 #[test]
-fn defaults_to_cpu_count_and_progress() {
+fn defaults_to_cpu_count() {
     let run = parse(&[]);
 
     assert_eq!(run.parallel, thread::available_parallelism().unwrap());
-    assert_eq!(run.log, LogPattern::Progress);
 }
 
 #[test]

@@ -7,9 +7,9 @@ use crossbeam_channel::RecvTimeoutError;
 use hashbrown::HashMap;
 
 use crate::Error;
-use crate::Saved;
 use crate::Task;
 use crate::Work;
+use crate::walk::Walk;
 
 /// What happened during a run, in the order the calling thread receives it. `root` is the position of the root in the roots.
 pub enum Event<W: Work> {
@@ -17,11 +17,11 @@ pub enum Event<W: Work> {
     Processed { root: usize, task: Task, output: W::Output },
     /// A worker failed to process a file, or panicked on it.
     Failed { root: usize, task: Task, error: Error },
-    /// The walk found a file an earlier run saved with the same size.
+    /// The walk found a file an earlier run saved a record of with the same size.
     Skipped { root: usize, task: Task },
-    /// The walk of a root ended and every file it submitted came back, with the saved files to keep and what the walk found.
-    Finished { root: usize, saved: Saved<W::Saved> },
-    /// `load` failed, so the root was not walked, or the walk could not read an entry, so it keeps the saved files it did not find.
+    /// The walk of a root ended and every file it submitted came back: the records to keep, how many records of missing files it removed, and whether it submitted or removed any file.
+    Finished { root: usize, kept: Vec<W::Record>, removed: usize, changed: bool },
+    /// `load` failed, so the root was not walked, or the walk could not read an entry, so it keeps the records of the files it did not find.
     WalkFailed { root: usize, error: Error },
     /// The tick interval passed.
     Tick,
@@ -31,14 +31,14 @@ pub enum Event<W: Work> {
 pub(crate) enum Message<W: Work> {
     /// An event handed to the caller as it is.
     Event(Event<W>),
-    /// The walk of a root ended, with the saved files to keep and what the walk found.
-    Walked { root: usize, saved: Saved<W::Saved> },
+    /// The walk of a root ended, with what it found.
+    Walked { root: usize, walk: Walk<W::Record> },
 }
 
 /// Events of a run, received on the calling thread until the walker and every worker end.
 pub(crate) struct Events<W: Work> {
     messages: Receiver<Message<W>>,
-    runs: HashMap<usize, RootRun<W::Saved>>,
+    runs: HashMap<usize, RootRun<W::Record>>,
     ready: VecDeque<Event<W>>,
     tick_every: Option<Duration>,
     ticked: Instant,
@@ -90,8 +90,8 @@ impl<W: Work> Iterator for Events<W> {
 
             // track
             let root = match message {
-                Message::Walked { root, saved } => {
-                    self.runs.entry(root).or_insert_with(RootRun::new).saved = Some(saved);
+                Message::Walked { root, walk } => {
+                    self.runs.entry(root).or_insert_with(RootRun::new).walk = Some(walk);
                     root
                 }
                 Message::Event(event) => {
@@ -110,28 +110,29 @@ impl<W: Work> Iterator for Events<W> {
 
             // finish
             if self.runs.get(&root).is_some_and(RootRun::is_finished)
-                && let Some(RootRun { saved: Some(saved), .. }) = self.runs.remove(&root)
+                && let Some(RootRun { walk: Some(walk), .. }) = self.runs.remove(&root)
             {
-                self.ready.push_back(Event::Finished { root, saved });
+                let changed = walk.queued > 0 || walk.removed > 0;
+                self.ready.push_back(Event::Finished { root, kept: walk.kept, removed: walk.removed, changed });
             }
         }
     }
 }
 
-/// Progress of one root: its saved files once its walk ended, and how many submitted files came back.
-struct RootRun<S> {
-    saved: Option<Saved<S>>,
+/// Progress of one root: what its walk found once it ended, and how many submitted files came back.
+struct RootRun<R> {
+    walk: Option<Walk<R>>,
     returned: usize,
 }
 
-impl<S> RootRun<S> {
+impl<R> RootRun<R> {
     /// Creates the progress of a root before any of its events.
     fn new() -> Self {
-        RootRun { saved: None, returned: 0 }
+        RootRun { walk: None, returned: 0 }
     }
 
     /// Tells whether the walk ended and every file it submitted came back.
     fn is_finished(&self) -> bool {
-        self.saved.as_ref().is_some_and(|saved| saved.queued == self.returned)
+        self.walk.as_ref().is_some_and(|walk| walk.queued == self.returned)
     }
 }

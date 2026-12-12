@@ -13,19 +13,21 @@ walk-work = { git = "https://github.com/dinhani/rust-walk-work", tag = "v0.1.0" 
 
 ## Usage
 
-The work is a `Work` trait implementation:
+The work is a `Work` trait implementation. Its records are what an earlier run saved for each file, in the client's own type:
 
-| Item          | Runs on | Does                                                                     |
-| ------------- | ------- | ------------------------------------------------------------------------ |
-| `type Root`   |         | What a root is, such as a platform                                       |
-| `type Saved`  |         | What an earlier run saved for a file, `()` when only path and size count |
-| `type Output` |         | Result of processing one file                                            |
-| `folder`      | walker  | Returns the folder of a root                                             |
-| `load`        | walker  | Adds the files an earlier run saved for a root to `Saved`                |
-| `process`     | workers | Processes one file                                                       |
+| Item          | Runs on | Does                                                              |
+| ------------- | ------- | ----------------------------------------------------------------- |
+| `type Root`   |         | What a root is, such as a platform                                |
+| `type Record` |         | What an earlier run saved for one file, such as a metadata row    |
+| `type Output` |         | Result of processing one file                                     |
+| `folder`      | walker  | Returns the folder of a root                                      |
+| `load`        | walker  | Returns the records an earlier run saved for a root               |
+| `record_path` | walker  | Returns the path of the file of a record, relative to the root    |
+| `record_size` | walker  | Returns the size of the file of a record when it was saved        |
+| `process`     | workers | Processes one file                                                |
 
 ```rust
-use walk_work::{Event, Saved, Task, WalkWorkArgs, Work};
+use walk_work::{Event, Task, WalkWorkArgs, Work};
 
 struct CoverRendering {
     overwrite: bool,
@@ -33,18 +35,23 @@ struct CoverRendering {
 
 impl Work for CoverRendering {
     type Root = Platform;
-    type Saved = ();
+    type Record = Cover;
     type Output = Rendering;
 
     fn folder(&self, platform: &Platform) -> PathBuf {
         platform.folder()
     }
 
-    fn load(&self, platform: &Platform, saved: &mut Saved<()>) -> Result<(), walk_work::Error> {
-        for (relative, size) in platform.load_covers()? {
-            saved.add(relative, size, ());
-        }
-        Ok(())
+    fn load(&self, platform: &Platform) -> Result<Vec<Cover>, walk_work::Error> {
+        platform.load_covers()
+    }
+
+    fn record_path(cover: &Cover) -> &str {
+        &cover.path
+    }
+
+    fn record_size(cover: &Cover) -> u64 {
+        cover.size
     }
 
     fn process(&self, task: &Task) -> Result<Rendering, walk_work::Error> {
@@ -68,7 +75,7 @@ thread::scope(|scope| {
             Event::Processed { root, task, output } => runs[root].add(task, output),
             Event::Failed { task, error, .. } => error!(path = %task.path.display(), %error, "Rendering failed"),
             Event::Skipped { task, .. } => info!(path = %task.path.display(), "Skipped"),
-            Event::Finished { root, saved } => runs[root].save(saved, platforms[root]),
+            Event::Finished { root, kept, removed, changed } => runs[root].save(kept, removed, changed, platforms[root]),
             Event::Tick => runs.checkpoint_all(&platforms),
             Event::WalkFailed { root, error } => error!(platform = %platforms[root], %error, "Walking failed"),
         }
@@ -76,12 +83,12 @@ thread::scope(|scope| {
 });
 ```
 
-| Setting      | Does                                                                          |
-| ------------ | ----------------------------------------------------------------------------- |
-| `folders`    | Walks only the root subfolders with these names, case ignored                 |
-| `extensions` | Takes only the files with these extensions, case ignored                      |
-| `accept`     | Takes only the files whose name the `fn` accepts                              |
-| `tick_every` | Sends `Event::Tick` at this interval                                          |
+| Setting      | Does                                                          |
+| ------------ | ------------------------------------------------------------- |
+| `folders`    | Walks only the root subfolders with these names, case ignored |
+| `extensions` | Takes only the files with these extensions, case ignored      |
+| `accept`     | Takes only the files whose name the `fn` accepts              |
+| `tick_every` | Sends `Event::Tick` at this interval                          |
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 
@@ -93,21 +100,20 @@ thread::scope(|scope| {
 | ------------ | ------------------------------------------------------------------------------------------ |
 | `Processed`  | A worker processed a file                                                                  |
 | `Failed`     | A worker failed to process a file, or panicked on it                                       |
-| `Skipped`    | The walk found a file an earlier run saved with the same size                              |
-| `Finished`   | The walk of a root ended and every file it submitted came back; carries its `Saved`        |
+| `Skipped`    | The walk found a file with a record of the same size                                       |
+| `Finished`   | The walk of a root ended and every file it submitted came back                             |
 | `WalkFailed` | `load` failed, so the root was not walked, or the walk could not read an entry             |
 | `Tick`       | The `tick_every` interval passed                                                           |
 
 `root` is the position of the root in the roots slice. The iterator ends when the walker and every worker end.
 
-`Saved` holds the saved files of a root. `load` adds them with `add`; `Finished` hands it back with the files to keep and what the walk found:
+`Finished` carries:
 
-| Item           | Holds                                                                                      |
-| -------------- | ------------------------------------------------------------------------------------------ |
-| `files`        | Saved files to keep, as `SavedFile`: `relative`, `size`, `data`                            |
-| `removed`      | Saved files not found, removed because the walk listed every file                          |
-| `kept_missing` | Saved files not found, kept because the walk did not list every file (failed entry, limit) |
-| `changed()`    | Whether the walk submitted files to the workers or removed saved files                     |
+| Field     | Holds                                                                                              |
+| --------- | -------------------------------------------------------------------------------------------------- |
+| `kept`    | Records to keep: files found with the same size, and files not found when the walk did not list every file (failed entry, limit) |
+| `removed` | Records of files not found, removed because the walk listed every file                             |
+| `changed` | Whether the walk submitted files to the workers or removed records                                 |
 
 ## Arguments
 
@@ -131,4 +137,3 @@ struct Args {
 | `-j`, `--parallel`  | Parallel workers, the CPU count by default; the last one given wins          |
 | `-f`, `--overwrite` | Process files already done, even when their size is unchanged                |
 | `-n`, `--limit`     | Process at most N files                                                      |
-| `-l`, `--log`       | `progress` (totals every few seconds) or `files` (one line per file)         |

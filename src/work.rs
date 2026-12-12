@@ -6,24 +6,29 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use crate::Error;
-use crate::Saved;
 use crate::WalkWork;
 use crate::WalkWorkArgs;
 
-/// Work done on the files of some roots: what an earlier run saved for each root, and how to process one file.
+/// Work done on the files of some roots: the records an earlier run saved for each root, and how to process one file.
 pub trait Work: Sync + Sized {
     /// Root to walk, such as a platform.
     type Root: Sync;
-    /// What an earlier run saved for a file, handed back for the files the walk keeps.
-    type Saved: Send + Sync;
+    /// What an earlier run saved for one file, handed back for the files the walk keeps.
+    type Record: Send + Sync;
     /// Result of processing one file.
     type Output: Send;
 
     /// Folder of a root.
     fn folder(&self, root: &Self::Root) -> PathBuf;
 
-    /// Loads the files an earlier run saved for a root into `saved`.
-    fn load(&self, root: &Self::Root, saved: &mut Saved<Self::Saved>) -> Result<(), Error>;
+    /// Loads the records an earlier run saved for a root.
+    fn load(&self, root: &Self::Root) -> Result<Vec<Self::Record>, Error>;
+
+    /// Path of the file of a record, relative to the root folder, with `/` separators.
+    fn record_path(record: &Self::Record) -> &str;
+
+    /// Size in bytes of the file of a record when it was saved.
+    fn record_size(record: &Self::Record) -> u64;
 
     /// Processes one file on a worker thread.
     fn process(&self, task: &Task) -> Result<Self::Output, Error>;
@@ -34,7 +39,7 @@ pub trait Work: Sync + Sized {
     }
 }
 
-/// File found by a walk: handed to the workers, or skipped when an earlier run saved it with the same size.
+/// File found by a walk: handed to the workers, or skipped when an earlier run saved a record of it with the same size.
 #[derive(Clone)]
 pub struct Task {
     /// Path relative to the root folder, with `/` separators.
