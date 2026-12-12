@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -62,7 +63,7 @@ pub(crate) struct Walker<'env, W: Work> {
     pub folders: &'static [&'static str],
     pub extensions: &'static [&'static str],
     pub accept: fn(&str) -> bool,
-    pub threads: usize,
+    pub threads: NonZeroUsize,
     pub overwrite: bool,
     pub remaining: AtomicUsize,
     pub closed: AtomicBool,
@@ -109,7 +110,7 @@ impl<W: Work> Walker<'_, W> {
         let queued = AtomicUsize::new(0);
         let failed = AtomicBool::new(false);
         let stopped = AtomicBool::new(false);
-        WalkBuilder::new(folder).standard_filters(false).hidden(true).threads(self.threads).build_parallel().run(|| {
+        WalkBuilder::new(folder).standard_filters(false).hidden(true).threads(self.threads.get()).build_parallel().run(|| {
             let queued = &queued;
             let failed = &failed;
             let stopped = &stopped;

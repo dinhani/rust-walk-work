@@ -27,13 +27,12 @@ pub struct WalkWork<'env, W: Work> {
     checkpoint_every: Option<Duration>,
     checkpoint_files: Option<usize>,
     max_queued: Option<usize>,
-    walk_threads: Option<usize>,
 }
 
 impl<'env, W: Work> WalkWork<'env, W> {
     /// Creates a run of the work over the roots with the arguments, walking every folder and taking every file.
     pub(crate) fn new(work: &'env W, roots: &'env [&'env W::Root], args: &'env WalkWorkArgs) -> Self {
-        WalkWork { work, roots, args, folders: &[], extensions: &[], accept: |_| true, checkpoint_every: None, checkpoint_files: None, max_queued: None, walk_threads: None }
+        WalkWork { work, roots, args, folders: &[], extensions: &[], accept: |_| true, checkpoint_every: None, checkpoint_files: None, max_queued: None }
     }
 
     /// Walks only the subfolders of each root with these names, case ignored, and everything inside them.
@@ -66,11 +65,6 @@ impl<'env, W: Work> WalkWork<'env, W> {
         WalkWork { max_queued: Some(count), ..self }
     }
 
-    /// Lists the files of a root with this many threads. Without it the walk uses as many threads as the workers.
-    pub fn walk_threads(self, count: usize) -> Self {
-        WalkWork { walk_threads: Some(count), ..self }
-    }
-
     /// Runs the walk and the workers on their own threads and hands the records back on the calling thread, until every root ends.
     pub fn run(self) {
         let selection: Vec<PathBuf> = self.args.roots.iter().map(|root| resolve_folder(root)).collect();
@@ -90,7 +84,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 folders: self.folders,
                 extensions: self.extensions,
                 accept: self.accept,
-                threads: self.walk_threads.unwrap_or(self.args.parallel.get()),
+                threads: self.args.threads_walk,
                 overwrite: self.args.overwrite,
                 remaining: AtomicUsize::new(self.args.limit.map_or(usize::MAX, NonZeroUsize::get)),
                 closed: AtomicBool::new(false),
@@ -101,7 +95,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
             scope.spawn(move || walker.walk_roots());
 
             // work
-            for _ in 0..self.args.parallel.get() {
+            for _ in 0..self.args.threads_work.get() {
                 let work = self.work;
                 let tasks = tasks_receiver.clone();
                 let messages = messages_sender.clone();

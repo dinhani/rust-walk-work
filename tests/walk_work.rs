@@ -9,7 +9,7 @@ use walk_work::Task;
 use walk_work::WalkWorkArgs;
 use walk_work::Work;
 
-const WORKERS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
+const THREADS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
 /// Work over the files of a test root with some files done before, failing or slow on one, that records what the run called.
 #[derive(Default)]
@@ -99,9 +99,9 @@ fn create_root(files: &[&str]) -> TempDir {
     dir
 }
 
-/// Creates the arguments of a run with every root, the test workers, and no limit.
+/// Creates the arguments of a run with every root, the test threads, and no limit.
 fn create_args() -> WalkWorkArgs {
-    WalkWorkArgs { roots: Vec::new(), parallel: WORKERS, overwrite: false, limit: None }
+    WalkWorkArgs { roots: Vec::new(), threads_walk: THREADS, threads_work: THREADS, overwrite: false, limit: None }
 }
 
 /// Sorted copy of the paths.
@@ -242,7 +242,7 @@ fn only_file_is_alone() {
     let dir = create_root(&["a.txt"]);
     let work = TextFiles::default();
 
-    work.walk(&[&dir.path().to_path_buf()], &create_args()).walk_threads(1).run();
+    work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { threads_walk: NonZeroUsize::MIN, ..create_args() }).run();
 
     assert_eq!(sorted(work.alone.iter().map(|(_, path)| path)), ["a.txt"]);
 }

@@ -42,7 +42,7 @@ pub trait Work: Sync + Sized {
     /// Called on the calling thread once the walk of a root ended and every file came back, with the records kept and processed, and whether any file was processed or removed.
     fn finished(&self, root: &Self::Root, records: Vec<Self::Record>, changed: bool);
 
-    /// Creates a run of the work over the roots inside the selected root folders, with the workers, limit and overwrite of the arguments.
+    /// Creates a run of the work over the roots inside the selected root folders, with the walk and work threads, limit and overwrite of the arguments.
     fn walk<'env>(&'env self, roots: &'env [&'env Self::Root], args: &'env WalkWorkArgs) -> WalkWork<'env, Self> {
         WalkWork::new(self, roots, args)
     }

@@ -2,7 +2,7 @@
 
 Walks folders in parallel, hands the files that need work to worker threads, and calls the work back with what happened.
 
-A run walks the roots one after the other, each with several walk threads, and has worker threads, which process the files. For each root, the walk skips the files with a loaded record of the same size and submits the rest. A run reads the disk with the walk threads and the workers at the same time. The calling thread collects the records each root gets and hands them back.
+A run walks the roots one after the other, each with `--threads-walk` threads, and processes the files with `--threads-work` threads. For each root, the walk skips the files with a loaded record of the same size and submits the rest. The walk and work threads read the disk at the same time. The calling thread collects the records each root gets and hands them back.
 
 ## Install
 
@@ -94,7 +94,6 @@ covers.walk(&platforms, &args)
 | `checkpoint_every`       | Calls `checkpoint` at this interval                                                                |
 | `checkpoint_every_files` | Calls `checkpoint` for a root once this many of its files were processed since its last checkpoint |
 | `max_queued`             | Holds at most this many files waiting for a worker; no limit without it                            |
-| `walk_threads`           | Lists the files of a root with this many threads; as many as the workers without it                |
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 
@@ -106,10 +105,10 @@ The library does not catch panics: a panic in a `Work` method ends the run.
 
 `finished` gets:
 
-| Argument  | Holds                                                                                              |
-| --------- | -------------------------------------------------------------------------------------------------- |
+| Argument  | Holds                                                                                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `records` | Records kept, then the ones processed. Kept: files found with the same size, and files not found when the walk did not list every file (failed entry, limit) |
-| `changed` | Whether the walk processed files or removed the records of files not found                         |
+| `changed` | Whether the walk processed files or removed the records of files not found                                                                                   |
 
 ## Arguments
 
@@ -127,9 +126,10 @@ struct Args {
 }
 ```
 
-| Argument            | Does                                                                         |
-| ------------------- | ---------------------------------------------------------------------------- |
-| `roots`             | Root folders to walk; a root is walked when its folder is inside one of them |
-| `-j`, `--parallel`  | Parallel workers, the CPU count by default; the last one given wins          |
-| `-f`, `--overwrite` | Process files already done, even when their size is unchanged                |
-| `-n`, `--limit`     | Process at most N files                                                      |
+| Argument            | Does                                                                                     |
+| ------------------- | ---------------------------------------------------------------------------------------- |
+| `roots`             | Root folders to walk; a root is walked when its folder is inside one of them             |
+| `--threads-walk`    | Threads that list the files of a root, the CPU count by default; the last one given wins |
+| `--threads-work`    | Threads that process the files, the CPU count by default; the last one given wins        |
+| `-f`, `--overwrite` | Process files already done, even when their size is unchanged                            |
+| `-n`, `--limit`     | Process at most N files                                                                  |
