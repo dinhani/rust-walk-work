@@ -10,6 +10,3 @@ pub use events::Event;
 pub use walk_work::WalkWork;
 pub use work::Task;
 pub use work::Work;
-
-/// Error returned by a work, sent between threads.
-pub type Error = Box<dyn std::error::Error + Send + Sync>;

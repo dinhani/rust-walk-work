@@ -5,7 +5,6 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
-use crate::Error;
 use crate::WalkWork;
 use crate::WalkWorkArgs;
 
@@ -22,7 +21,7 @@ pub trait Work: Sync + Sized {
     fn folder(&self, root: &Self::Root) -> PathBuf;
 
     /// Loads the records an earlier run saved for a root.
-    fn load(&self, root: &Self::Root) -> Result<Vec<Self::Record>, Error>;
+    fn load(&self, root: &Self::Root) -> anyhow::Result<Vec<Self::Record>>;
 
     /// Path of the file of a record, relative to the root folder, with `/` separators.
     fn record_path(record: &Self::Record) -> &str;
@@ -31,7 +30,7 @@ pub trait Work: Sync + Sized {
     fn record_size(record: &Self::Record) -> u64;
 
     /// Processes one file on a worker thread.
-    fn process(&self, task: &Task) -> Result<Self::Output, Error>;
+    fn process(&self, task: &Task) -> anyhow::Result<Self::Output>;
 
     /// Creates a run of the work over the roots inside the selected root folders, with the workers, limit and overwrite of the arguments.
     fn walk<'env>(&'env self, roots: &'env [&'env Self::Root], args: &'env WalkWorkArgs) -> WalkWork<'env, Self> {
@@ -84,10 +83,10 @@ impl Queue {
 }
 
 /// Turns the payload of a panic into an error with its message.
-pub(crate) fn error_from_panic(payload: Box<dyn Any + Send>) -> Error {
+pub(crate) fn error_from_panic(payload: Box<dyn Any + Send>) -> anyhow::Error {
     let message = match payload.downcast::<String>() {
         Ok(message) => *message,
         Err(payload) => payload.downcast_ref::<&str>().map_or("unknown cause", |message| message).to_owned(),
     };
-    format!("panicked: {message}").into()
+    anyhow::anyhow!("panicked: {message}")
 }

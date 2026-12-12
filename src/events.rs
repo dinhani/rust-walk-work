@@ -2,11 +2,11 @@ use std::collections::VecDeque;
 use std::time::Duration;
 use std::time::Instant;
 
+use anyhow::Error;
 use crossbeam_channel::Receiver;
 use crossbeam_channel::RecvTimeoutError;
 use hashbrown::HashMap;
 
-use crate::Error;
 use crate::Task;
 use crate::Work;
 use crate::walk::Walk;

@@ -42,7 +42,7 @@ impl Work for CoverRendering {
         platform.folder()
     }
 
-    fn load(&self, platform: &Platform) -> Result<Vec<Cover>, walk_work::Error> {
+    fn load(&self, platform: &Platform) -> anyhow::Result<Vec<Cover>> {
         platform.load_covers()
     }
 
@@ -54,7 +54,7 @@ impl Work for CoverRendering {
         cover.size
     }
 
-    fn process(&self, task: &Task) -> Result<Rendering, walk_work::Error> {
+    fn process(&self, task: &Task) -> anyhow::Result<Rendering> {
         render_cover(&task.path, self.overwrite)
     }
 }

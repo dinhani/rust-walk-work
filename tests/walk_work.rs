@@ -5,7 +5,6 @@ use std::thread;
 use std::time::Duration;
 
 use tempfile::TempDir;
-use walk_work::Error;
 use walk_work::Event;
 use walk_work::Task;
 use walk_work::WalkWork;
@@ -32,9 +31,9 @@ impl Work for TextFiles {
         root.clone()
     }
 
-    fn load(&self, root: &PathBuf) -> Result<Vec<TextRecord>, Error> {
+    fn load(&self, root: &PathBuf) -> anyhow::Result<Vec<TextRecord>> {
         if !root.exists() {
-            return Err("root missing".into());
+            anyhow::bail!("root missing");
         }
         Ok(self.saved.iter().map(|(relative, size)| TextRecord { relative: relative.to_string(), size: *size }).collect())
     }
@@ -47,10 +46,10 @@ impl Work for TextFiles {
         record.size
     }
 
-    fn process(&self, task: &Task) -> Result<String, Error> {
+    fn process(&self, task: &Task) -> anyhow::Result<String> {
         thread::sleep(self.delay);
         if self.failing == Some(task.relative.as_str()) {
-            return Err("failing file".into());
+            anyhow::bail!("failing file");
         }
         if self.panicking == Some(task.relative.as_str()) {
             panic!("panicking file");
