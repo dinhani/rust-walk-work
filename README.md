@@ -1,8 +1,8 @@
 # walk-work
 
-Walks folders in parallel, hands the files that need work to worker threads, and calls the work back with what happened.
+Walks folders in parallel, hands the files that need work to read threads and then to worker threads, and calls the work back with what happened.
 
-A run walks the roots one after the other, each with `--threads-walk` threads, and processes the files with `--threads-work` threads. For each root, the walk skips the files with a loaded record of the same size and submits the rest. The walk and work threads read the disk at the same time. The calling thread collects the records each root gets and hands them back.
+A run walks the roots one after the other, each with `--threads-walk` threads, reads the files with `--threads-read` threads, and processes what they read with `--threads-work` threads. For each root, the walk skips the files with a loaded record of the same size and submits the rest to the readers. Each reader hands the content of its file to the workers, so the disk reads and the processing have their own thread counts: few readers keep a hard disk from thrashing while every CPU processes. The calling thread collects the records each root gets and hands them back.
 
 ## Install
 
@@ -13,21 +13,23 @@ walk-work = { git = "https://github.com/dinhani/rust-walk-work", tag = "v0.1.0" 
 
 ## Usage
 
-The work is a `Work` trait implementation. Its records are what a run saves for each file, in the client's own type: `load` returns the ones saved before, `work` returns a new one, and `root_finished` gets them all back once the root ends.
+The work is a `Work` trait implementation. Its records are what a run saves for each file, in the client's own type: `load` returns the ones saved before, `work` returns a new one from what `read` got, and `root_finished` gets them all back once the root ends.
 
-| Item                | Runs on | Does                                                                                   |
-| ------------------- | ------- | -------------------------------------------------------------------------------------- |
-| `type Root`         |         | What a root is, such as a platform, with its folder as `AsRef<Path>`                   |
-| `type Record`       |         | What a run saves for one file, such as a metadata row                                  |
-| `record_path`       | walk    | Returns the path of the file of a record, relative to the root                         |
-| `record_size`       | walk    | Returns the size of the file of a record when it was saved                             |
-| `load`              | walk    | Returns the records saved before for a root                                            |
-| `work`              | workers | Processes one file into its record                                                     |
-| `file_skipped`      | walk    | Gets a file with a record of the same size; optional                                   |
-| `file_failed`       | workers | Gets a file that failed to process, with the error                                     |
-| `root_failed`       | walk    | Gets a root whose `load` failed, so it is not walked, or whose entry could not be read |
-| `root_checkpointed` | caller  | Gets the records of a root processed since its last checkpoint; optional               |
-| `root_finished`     | caller  | Gets the records of a root once its walk ended and every file came back                |
+| Item                | Runs on         | Does                                                                                   |
+| ------------------- | --------------- | -------------------------------------------------------------------------------------- |
+| `type Root`         |                 | What a root is, such as a platform, with its folder as `AsRef<Path>`                   |
+| `type Record`       |                 | What a run saves for one file, such as a metadata row                                  |
+| `type Content`      |                 | What `read` gets from one file for `work`, such as its bytes; `()` to read in `work`   |
+| `record_path`       | walk            | Returns the path of the file of a record, relative to the root                         |
+| `record_size`       | walk            | Returns the size of the file of a record when it was saved                             |
+| `load`              | walk            | Returns the records saved before for a root                                            |
+| `read`              | readers         | Reads the content of one file                                                          |
+| `work`              | workers         | Processes one file and its content into its record                                     |
+| `file_skipped`      | walk            | Gets a file with a record of the same size; optional                                   |
+| `file_failed`       | readers/workers | Gets a file that failed to read or process, with the error                             |
+| `root_failed`       | walk            | Gets a root whose `load` failed, so it is not walked, or whose entry could not be read |
+| `root_checkpointed` | caller          | Gets the records of a root processed since its last checkpoint; optional               |
+| `root_finished`     | caller          | Gets the records of a root once its walk ended and every file came back                |
 
 ```rust
 use walk_work::{Task, WalkWorkArgs, Work};
@@ -39,6 +41,7 @@ struct CoverRendering {
 impl Work for CoverRendering {
     type Root = Platform;
     type Record = Cover;
+    type Content = Vec<u8>;
 
     fn record_path(cover: &Cover) -> &str {
         &cover.path
@@ -52,8 +55,12 @@ impl Work for CoverRendering {
         platform.load_covers()
     }
 
-    fn work(&self, task: &Task) -> anyhow::Result<Cover> {
-        render_cover(&task.path, self.overwrite)
+    fn read(&self, task: &Task) -> anyhow::Result<Vec<u8>> {
+        Ok(fs::read(&task.path)?)
+    }
+
+    fn work(&self, task: &Task, pdf: Vec<u8>) -> anyhow::Result<Cover> {
+        render_cover(&task.path, &pdf, self.overwrite)
     }
 
     fn file_failed(&self, task: &Task, error: anyhow::Error) {
@@ -93,11 +100,12 @@ covers.walk(&platforms, &args)
 | `accept`                 | Takes only the files whose name the `fn` accepts                                                          |
 | `checkpoint_every`       | Calls `root_checkpointed` at this interval                                                                |
 | `checkpoint_every_files` | Calls `root_checkpointed` for a root once this many of its files were processed since its last checkpoint |
-| `max_queued`             | Holds at most this many files waiting for a worker; no limit without it                                   |
+| `max_read_queued`        | Holds at most this many files waiting for a reader; no limit without it                                   |
+| `max_work_queued`        | Holds at most this many read files waiting for a worker; two per work thread without it                   |
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 
-`Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, and `queued()`, the number of files waiting for a worker, not counting the ones being processed.
+`Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, `read_queued()`, the number of files waiting for a reader, and `work_queued()`, the number of read files waiting for a worker. Neither counts the files being read or processed.
 
 `roots` in the arguments match the root folders resolved and case ignored, so a relative path or a different case selects the same roots.
 
@@ -130,6 +138,7 @@ struct Args {
 | ------------------- | ---------------------------------------------------------------------------------------- |
 | `roots`             | Root folders to walk; a root is walked when its folder is inside one of them             |
 | `--threads-walk`    | Threads that list the files of a root, the CPU count by default; the last one given wins |
+| `--threads-read`    | Threads that read the files, the CPU count by default; the last one given wins           |
 | `--threads-work`    | Threads that process the files, the CPU count by default; the last one given wins        |
 | `-f`, `--overwrite` | Process files already done, even when their size is unchanged                            |
 | `-n`, `--limit`     | Process at most N files                                                                  |

@@ -12,7 +12,7 @@ use crate::walk::Walk;
 pub(crate) enum Message<W: Work> {
     /// A worker processed a file into its record.
     Processed { root: usize, record: W::Record },
-    /// A worker failed to process a file.
+    /// A reader or worker failed to handle a file.
     Failed { root: usize },
     /// The walk of a root ended, with what it found.
     Walked { root: usize, walk: Walk<W::Record> },
@@ -116,7 +116,7 @@ impl<R> RootRun<R> {
         RootRun { walk: None, added: Vec::new(), checkpointed: 0, returned: 0 }
     }
 
-    /// Hands the records processed since the last checkpoint to `Work::checkpoint`, when there are any.
+    /// Hands the records processed since the last checkpoint to `Work::root_checkpointed`, when there are any.
     fn checkpoint<W: Work<Record = R>>(&mut self, work: &W, root: &W::Root) {
         if self.checkpointed < self.added.len() {
             work.root_checkpointed(root, &self.added[self.checkpointed..]);

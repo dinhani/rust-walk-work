@@ -11,14 +11,17 @@ use walk_work::Work;
 
 const THREADS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
-/// Work over the files of a test root with some files done before, failing or slow on one, that records what the run called.
+/// Work over the files of a test root with some files done before, failing to read or process one, or slow on one, that records what the run called.
 #[derive(Default)]
 struct TextFiles {
     done: &'static [&'static str],
-    failing: Option<&'static str>,
+    failing_read: Option<&'static str>,
+    failing_work: Option<&'static str>,
     slow: Option<&'static str>,
     processed: boxcar::Vec<String>,
-    queued: boxcar::Vec<usize>,
+    contents: boxcar::Vec<String>,
+    read_queued: boxcar::Vec<usize>,
+    work_queued: boxcar::Vec<usize>,
     skipped: boxcar::Vec<String>,
     failed: boxcar::Vec<String>,
     root_failed: boxcar::Vec<PathBuf>,
@@ -29,6 +32,7 @@ struct TextFiles {
 impl Work for TextFiles {
     type Root = PathBuf;
     type Record = String;
+    type Content = String;
 
     fn record_path(record: &String) -> &str {
         record
@@ -45,15 +49,24 @@ impl Work for TextFiles {
         Ok(self.done.iter().map(|relative| relative.to_string()).collect())
     }
 
-    fn work(&self, task: &Task) -> anyhow::Result<String> {
+    fn read(&self, task: &Task) -> anyhow::Result<String> {
+        if self.failing_read == Some(task.relative.as_str()) {
+            anyhow::bail!("failing read");
+        }
+        self.read_queued.push(task.read_queued());
+        Ok(fs::read_to_string(&task.path)?)
+    }
+
+    fn work(&self, task: &Task, content: String) -> anyhow::Result<String> {
         if self.slow == Some(task.relative.as_str()) {
             thread::sleep(Duration::from_millis(100));
         }
-        if self.failing == Some(task.relative.as_str()) {
-            anyhow::bail!("failing file");
+        if self.failing_work == Some(task.relative.as_str()) {
+            anyhow::bail!("failing work");
         }
         self.processed.push(task.relative.clone());
-        self.queued.push(task.queued());
+        self.contents.push(content);
+        self.work_queued.push(task.work_queued());
         Ok(task.relative.clone())
     }
 
@@ -99,7 +112,7 @@ fn create_root(files: &[&str]) -> TempDir {
 
 /// Creates the arguments of a run with every root, the test threads, and no limit.
 fn create_args() -> WalkWorkArgs {
-    WalkWorkArgs { roots: Vec::new(), threads_walk: THREADS, threads_work: THREADS, overwrite: false, limit: None }
+    WalkWorkArgs { roots: Vec::new(), threads_walk: THREADS, threads_read: THREADS, threads_work: THREADS, overwrite: false, limit: None }
 }
 
 /// Sorted copy of the paths.
@@ -172,13 +185,33 @@ fn limit_with_overwrite_keeps_records_not_processed() {
 }
 
 #[test]
-fn max_queued_processes_every_file() {
+fn max_read_queued_processes_every_file() {
     let dir = create_root(&["a.txt", "b.txt", "c.txt", "d.txt"]);
     let work = TextFiles::default();
 
-    work.walk(&[&dir.path().to_path_buf()], &create_args()).max_queued(1).run();
+    work.walk(&[&dir.path().to_path_buf()], &create_args()).max_read_queued(1).run();
 
     assert_eq!(finished_records(&work), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+}
+
+#[test]
+fn max_work_queued_processes_every_file() {
+    let dir = create_root(&["a.txt", "b.txt", "c.txt", "d.txt"]);
+    let work = TextFiles::default();
+
+    work.walk(&[&dir.path().to_path_buf()], &create_args()).max_work_queued(1).run();
+
+    assert_eq!(finished_records(&work), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+}
+
+#[test]
+fn work_gets_read_content() {
+    let dir = create_root(&["a.txt"]);
+    let work = TextFiles::default();
+
+    work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
+
+    assert_eq!(work.contents.into_iter().collect::<Vec<_>>(), ["x"]);
 }
 
 #[test]
@@ -236,19 +269,31 @@ fn roots_match_case_and_resolved_folders() {
 }
 
 #[test]
-fn processing_file_is_not_queued() {
+fn handled_file_is_not_queued() {
     let dir = create_root(&["a.txt"]);
     let work = TextFiles::default();
 
     work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { threads_walk: NonZeroUsize::MIN, ..create_args() }).run();
 
-    assert_eq!(work.queued.into_iter().collect::<Vec<_>>(), [0]);
+    assert_eq!(work.read_queued.into_iter().collect::<Vec<_>>(), [0]);
+    assert_eq!(work.work_queued.into_iter().collect::<Vec<_>>(), [0]);
 }
 
 #[test]
-fn failed_file_still_finishes_root() {
+fn failed_read_still_finishes_root() {
     let dir = create_root(&["a.txt", "b.txt"]);
-    let work = TextFiles { failing: Some("a.txt"), ..TextFiles::default() };
+    let work = TextFiles { failing_read: Some("a.txt"), ..TextFiles::default() };
+
+    work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
+
+    assert_eq!(sorted(work.failed.iter().map(|(_, path)| path)), ["a.txt"]);
+    assert_eq!(finished_records(&work), ["b.txt"]);
+}
+
+#[test]
+fn failed_work_still_finishes_root() {
+    let dir = create_root(&["a.txt", "b.txt"]);
+    let work = TextFiles { failing_work: Some("a.txt"), ..TextFiles::default() };
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
 

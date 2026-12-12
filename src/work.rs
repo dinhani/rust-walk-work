@@ -8,12 +8,14 @@ use std::time::SystemTime;
 use crate::WalkWork;
 use crate::WalkWorkArgs;
 
-/// Work done on the files of some roots: the records an earlier run saved for each root, how to process one file, and what to do as the walk goes.
+/// Work done on the files of some roots: the records an earlier run saved for each root, how to read and process one file, and what to do as the walk goes.
 pub trait Work: Sync + Sized {
     /// Root to walk, such as a platform, with the path of its folder.
     type Root: Sync + AsRef<Path>;
     /// What a run saves for one file: loaded for the files done before, and returned by `work`.
     type Record: Send + Sync;
+    /// What `read` gets from one file for `work`, such as its bytes.
+    type Content: Send;
 
     /// Path of the file of a record, relative to the root folder, with `/` separators.
     fn record_path(record: &Self::Record) -> &str;
@@ -21,7 +23,7 @@ pub trait Work: Sync + Sized {
     /// Size in bytes of the file of a record when it was saved.
     fn record_size(record: &Self::Record) -> u64;
 
-    /// Creates a run of the work over the roots inside the selected root folders, with the walk and work threads, limit and overwrite of the arguments.
+    /// Creates a run of the work over the roots inside the selected root folders, with the walk, read and work threads, limit and overwrite of the arguments.
     fn walk<'env>(&'env self, roots: &'env [&'env Self::Root], args: &'env WalkWorkArgs) -> WalkWork<'env, Self> {
         WalkWork::new(self, roots, args)
     }
@@ -29,13 +31,16 @@ pub trait Work: Sync + Sized {
     /// Loads on a walk thread the records an earlier run saved for a root.
     fn load(&self, root: &Self::Root) -> anyhow::Result<Vec<Self::Record>>;
 
-    /// Processes on a worker thread one file into its record.
-    fn work(&self, task: &Task) -> anyhow::Result<Self::Record>;
+    /// Reads on a read thread the content of one file.
+    fn read(&self, task: &Task) -> anyhow::Result<Self::Content>;
+
+    /// Processes on a worker thread one file and its content into its record.
+    fn work(&self, task: &Task, content: Self::Content) -> anyhow::Result<Self::Record>;
 
     /// Called on a walk thread when a file has a record of the same size; does nothing by default.
     fn file_skipped(&self, _task: &Task) {}
 
-    /// Called on a worker thread when a file failed to process.
+    /// Called on a read or worker thread when a file failed to read or process.
     fn file_failed(&self, task: &Task, error: anyhow::Error);
 
     /// Called on a walk thread when `load` failed, so the root is not walked, or an entry could not be read, so the records of the files not found are kept.
@@ -48,7 +53,7 @@ pub trait Work: Sync + Sized {
     fn root_finished(&self, root: &Self::Root, records: Vec<Self::Record>, changed: bool);
 }
 
-/// File found by a walk: handed to the workers, or skipped when a record of it with the same size was loaded.
+/// File found by a walk: handed to the readers and then the workers, or skipped when a record of it with the same size was loaded.
 #[derive(Clone)]
 pub struct Task {
     /// Path relative to the root folder, with `/` separators.
@@ -59,34 +64,46 @@ pub struct Task {
     pub size: u64,
     /// Last modified time of the file.
     pub modified: SystemTime,
-    pub(crate) queue: Arc<Queue>,
+    pub(crate) queues: Arc<Queues>,
 }
 
 impl Task {
-    /// Number of files waiting for a worker, not counting the ones being processed.
-    pub fn queued(&self) -> usize {
-        self.queue.len()
+    /// Number of files waiting for a reader, not counting the ones being read.
+    pub fn read_queued(&self) -> usize {
+        self.queues.read.len()
+    }
+
+    /// Number of read files waiting for a worker, not counting the ones being processed.
+    pub fn work_queued(&self) -> usize {
+        self.queues.work.len()
     }
 }
 
-/// Files submitted to the workers and not yet taken by one.
+/// Files waiting for a reader, and read files waiting for a worker.
+#[derive(Default)]
+pub(crate) struct Queues {
+    pub read: Queue,
+    pub work: Queue,
+}
+
+/// Files submitted to a stage and not yet taken by one of its threads.
 #[derive(Default)]
 pub(crate) struct Queue {
     files: AtomicUsize,
 }
 
 impl Queue {
-    /// Counts a file submitted to the workers.
+    /// Counts a file submitted to the stage.
     pub fn push(&self) {
         self.files.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Counts a file taken by a worker, or a submission that failed.
+    /// Counts a file taken by a thread of the stage, or a submission that failed.
     pub fn pop(&self) {
         self.files.fetch_sub(1, Ordering::Relaxed);
     }
 
-    /// Number of files waiting for a worker.
+    /// Number of files waiting for a thread of the stage.
     pub fn len(&self) -> usize {
         self.files.load(Ordering::Relaxed)
     }

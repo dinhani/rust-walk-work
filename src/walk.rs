@@ -15,7 +15,7 @@ use crate::Task;
 use crate::Work;
 use crate::runs::Message;
 use crate::tracking::Tracking;
-use crate::work::Queue;
+use crate::work::Queues;
 
 const PATH_CAPACITY: usize = 512;
 
@@ -47,15 +47,25 @@ impl WalkCoverage {
     }
 }
 
-/// File sent to the workers, with the position of its root.
+/// File sent to the readers, with the position of its root.
 pub(crate) struct Submitted {
+    /// Position of the root in the roots.
+    pub root: usize,
+    /// File to read.
+    pub task: Task,
+}
+
+/// File read and sent to the workers, with the position of its root and its content.
+pub(crate) struct ReadFile<C> {
     /// Position of the root in the roots.
     pub root: usize,
     /// File to process.
     pub task: Task,
+    /// What `Work::read` got from the file.
+    pub content: C,
 }
 
-/// Walk of the roots one after the other, each on several threads, that submits the files that need work to the workers.
+/// Walk of the roots one after the other, each on several threads, that submits the files that need work to the readers.
 pub(crate) struct Walker<'env, W: Work> {
     pub work: &'env W,
     pub roots: &'env [&'env W::Root],
@@ -67,7 +77,7 @@ pub(crate) struct Walker<'env, W: Work> {
     pub overwrite: bool,
     pub remaining: AtomicUsize,
     pub closed: AtomicBool,
-    pub queue: Arc<Queue>,
+    pub queues: Arc<Queues>,
     pub tasks: Sender<Submitted>,
     pub messages: Sender<Message<W>>,
 }
@@ -116,7 +126,7 @@ impl<W: Work> Walker<'_, W> {
             let stopped = &stopped;
             let tracking = &tracking;
             let mut task =
-                Task { relative: String::with_capacity(PATH_CAPACITY), path: PathBuf::with_capacity(PATH_CAPACITY), size: 0, modified: SystemTime::UNIX_EPOCH, queue: Arc::clone(&self.queue) };
+                Task { relative: String::with_capacity(PATH_CAPACITY), path: PathBuf::with_capacity(PATH_CAPACITY), size: 0, modified: SystemTime::UNIX_EPOCH, queues: Arc::clone(&self.queues) };
             Box::new(move |result| {
                 // filter files
                 let found = match result {
@@ -172,9 +182,9 @@ impl<W: Work> Walker<'_, W> {
                     stopped.store(true, Ordering::Relaxed);
                     return WalkState::Quit;
                 }
-                self.queue.push();
+                self.queues.read.push();
                 if self.tasks.send(Submitted { root, task: task.clone() }).is_err() {
-                    self.queue.pop();
+                    self.queues.read.pop();
                     self.closed.store(true, Ordering::Relaxed);
                     stopped.store(true, Ordering::Relaxed);
                     return WalkState::Quit;

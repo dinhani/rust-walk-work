@@ -1,6 +1,6 @@
 # rust-walk-work
 
-Rust library that walks folders in parallel, hands the files that need work to worker threads, and calls the work back with what happened.
+Rust library that walks folders in parallel, hands the files that need work to read threads and then to worker threads, and calls the work back with what happened.
 
 - Every release bumps `version` in `Cargo.toml` and gets a matching `v<version>` tag.
 - The API is a `Work` trait: the library calls its methods as the walk goes, and its provided `walk` returns the run settings as methods. The only types clients name are `Work`, `Task` and `WalkWorkArgs`, the command-line arguments; no closures in the public API, except the plain `fn` of `accept`.
