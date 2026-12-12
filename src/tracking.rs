@@ -24,17 +24,23 @@ impl<R> Tracking<R> {
         Tracking { files, overwrite }
     }
 
-    /// Marks a file the walk found, as seen when its size is unchanged or as replaced when it changed, and tells whether it is unchanged.
-    pub fn mark_found(&self, relative: &str, size: u64) -> bool {
+    /// Marks a file the walk found as seen when it has a record of the same size and no overwrite, and tells whether it has.
+    pub fn mark_unchanged(&self, relative: &str, size: u64) -> bool {
         let Some(tracked) = self.files.get(relative) else {
             return false;
         };
-        if tracked.size == size && !self.overwrite {
-            tracked.seen.store(true, Ordering::Relaxed);
-            return true;
+        if tracked.size != size || self.overwrite {
+            return false;
         }
-        tracked.replaced.store(true, Ordering::Relaxed);
-        false
+        tracked.seen.store(true, Ordering::Relaxed);
+        true
+    }
+
+    /// Marks a file submitted to the workers as replaced, so its record is not kept.
+    pub fn mark_replaced(&self, relative: &str) {
+        if let Some(tracked) = self.files.get(relative) {
+            tracked.replaced.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Sums up the walk into the records to keep: the missing files are removed when it listed every file and kept otherwise, along with the files seen unchanged.

@@ -163,6 +163,16 @@ fn limit_stops_walk_and_keeps_missing_files() {
 }
 
 #[test]
+fn limit_with_overwrite_keeps_records_not_processed() {
+    let (dir, work) = (create_root(&["a.txt", "b.txt", "c.txt"]), TextFiles { done: &["a.txt", "b.txt", "c.txt"], ..TextFiles::default() });
+
+    work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { limit: NonZeroUsize::new(1), overwrite: true, ..create_args() }).run();
+
+    assert_eq!(work.processed.count(), 1);
+    assert_eq!(finished_records(&work), ["a.txt", "b.txt", "c.txt"]);
+}
+
+#[test]
 fn overwrite_processes_done_files() {
     let (dir, work) = (create_root(&["a.txt"]), TextFiles { done: &["a.txt"], ..TextFiles::default() });
 

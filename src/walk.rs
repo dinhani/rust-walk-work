@@ -165,7 +165,7 @@ impl<W: Work> Walker<'_, W> {
                 task.modified = modified;
 
                 // skip done
-                if tracking.mark_found(&task.relative, size) {
+                if tracking.mark_unchanged(&task.relative, size) {
                     self.work.skipped(&task);
                     return WalkState::Continue;
                 }
@@ -182,6 +182,7 @@ impl<W: Work> Walker<'_, W> {
                     stopped.store(true, Ordering::Relaxed);
                     return WalkState::Quit;
                 }
+                tracking.mark_replaced(&task.relative);
                 queued.fetch_add(1, Ordering::Relaxed);
                 WalkState::Continue
             })
