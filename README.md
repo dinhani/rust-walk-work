@@ -96,6 +96,7 @@ covers.walk(&platforms, &args)
 | Setting                  | Does                                                                                                      |
 | ------------------------ | --------------------------------------------------------------------------------------------------------- |
 | `folders`                | Walks only the root subfolders with these names, case ignored                                             |
+| `skip_folders`           | Skips the folders with these names at any depth, case ignored, and everything inside them                 |
 | `extensions`             | Takes only the files with these extensions, case ignored                                                  |
 | `accept`                 | Takes only the files whose name the `fn` accepts                                                          |
 | `checkpoint_every`       | Calls `root_checkpointed` at this interval                                                                |

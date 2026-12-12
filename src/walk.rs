@@ -73,6 +73,7 @@ pub(crate) struct Walker<'env, W: Work> {
     pub roots: &'env [&'env W::Root],
     pub selection: &'env [PathBuf],
     pub folders: &'static [&'static str],
+    pub skipped_folders: &'static [&'static str],
     pub extensions: &'static [&'static str],
     pub accept: fn(&str) -> bool,
     pub threads: NonZeroUsize,
@@ -141,6 +142,9 @@ impl<W: Work> Walker<'_, W> {
                     }
                 };
                 let directory = found.file_type().is_some_and(|kind| kind.is_dir());
+                if directory && found.depth() > 0 && self.skipped_folders.iter().any(|name| found.file_name().eq_ignore_ascii_case(name)) {
+                    return WalkState::Skip;
+                }
                 if found.depth() == 1 && !self.folders.is_empty() && !(directory && self.folders.iter().any(|name| found.file_name().eq_ignore_ascii_case(name))) {
                     return if directory { WalkState::Skip } else { WalkState::Continue };
                 }

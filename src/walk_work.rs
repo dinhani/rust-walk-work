@@ -26,6 +26,7 @@ pub struct WalkWork<'env, W: Work> {
     roots: &'env [&'env W::Root],
     args: &'env WalkWorkArgs,
     folders: &'static [&'static str],
+    skipped_folders: &'static [&'static str],
     extensions: &'static [&'static str],
     accept: fn(&str) -> bool,
     checkpoint_every: Option<Duration>,
@@ -37,12 +38,29 @@ pub struct WalkWork<'env, W: Work> {
 impl<'env, W: Work> WalkWork<'env, W> {
     /// Creates a run of the work over the roots with the arguments, walking every folder and taking every file.
     pub(crate) fn new(work: &'env W, roots: &'env [&'env W::Root], args: &'env WalkWorkArgs) -> Self {
-        WalkWork { work, roots, args, folders: &[], extensions: &[], accept: |_| true, checkpoint_every: None, checkpoint_files: None, max_read_queued: None, max_work_queued: None }
+        WalkWork {
+            work,
+            roots,
+            args,
+            folders: &[],
+            skipped_folders: &[],
+            extensions: &[],
+            accept: |_| true,
+            checkpoint_every: None,
+            checkpoint_files: None,
+            max_read_queued: None,
+            max_work_queued: None,
+        }
     }
 
     /// Walks only the subfolders of each root with these names, case ignored, and everything inside them.
     pub fn folders(self, folders: &'static [&'static str]) -> Self {
         WalkWork { folders, ..self }
+    }
+
+    /// Skips the folders with these names at any depth, case ignored, and everything inside them.
+    pub fn skip_folders(self, skipped_folders: &'static [&'static str]) -> Self {
+        WalkWork { skipped_folders, ..self }
     }
 
     /// Takes only the files with these extensions, case ignored.
@@ -97,6 +115,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 roots: self.roots,
                 selection: &selection,
                 folders: self.folders,
+                skipped_folders: self.skipped_folders,
                 extensions: self.extensions,
                 accept: self.accept,
                 threads: threads_walk,

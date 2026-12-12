@@ -256,6 +256,16 @@ fn folders_walk_only_those_folders() {
 }
 
 #[test]
+fn skip_folders_leave_out_those_folders_at_any_depth() {
+    let dir = create_root(&["a.txt", "Frames/b.txt", "video/frames/c.txt", "video/d.txt"]);
+    let work = TextFiles::default();
+
+    work.walk(&[&dir.path().to_path_buf()], &create_args()).skip_folders(&["frames"]).run();
+
+    assert_eq!(finished_records(&work), ["a.txt", "video/d.txt"]);
+}
+
+#[test]
 fn accept_takes_only_accepted_names() {
     let dir = create_root(&["a.txt", "a-frame.txt", "b.png"]);
     let work = TextFiles::default();
