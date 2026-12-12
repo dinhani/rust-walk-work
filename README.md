@@ -98,6 +98,7 @@ covers.walk(&platforms, &args)
 | `accept`                 | Takes only the files whose name the `fn` accepts                                                   |
 | `checkpoint_every`       | Calls `checkpoint` at this interval                                                                |
 | `checkpoint_every_files` | Calls `checkpoint` for a root once this many of its files were processed since its last checkpoint |
+| `max_queued`             | Holds at most this many files waiting for a worker; no limit without it                            |
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 

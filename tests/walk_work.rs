@@ -173,6 +173,15 @@ fn limit_with_overwrite_keeps_records_not_processed() {
 }
 
 #[test]
+fn max_queued_processes_every_file() {
+    let (dir, work) = (create_root(&["a.txt", "b.txt", "c.txt", "d.txt"]), TextFiles::default());
+
+    work.walk(&[&dir.path().to_path_buf()], &create_args()).max_queued(1).run();
+
+    assert_eq!(finished_records(&work), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+}
+
+#[test]
 fn overwrite_processes_done_files() {
     let (dir, work) = (create_root(&["a.txt"]), TextFiles { done: &["a.txt"], ..TextFiles::default() });
 

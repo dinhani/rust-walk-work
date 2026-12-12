@@ -27,12 +27,13 @@ pub struct WalkWork<'env, W: Work> {
     accept: fn(&str) -> bool,
     checkpoint_every: Option<Duration>,
     checkpoint_files: Option<usize>,
+    max_queued: Option<usize>,
 }
 
 impl<'env, W: Work> WalkWork<'env, W> {
     /// Creates a run of the work over the roots with the arguments, walking every folder and taking every file.
     pub(crate) fn new(work: &'env W, roots: &'env [&'env W::Root], args: &'env WalkWorkArgs) -> Self {
-        WalkWork { work, roots, args, folders: &[], extensions: &[], accept: |_| true, checkpoint_every: None, checkpoint_files: None }
+        WalkWork { work, roots, args, folders: &[], extensions: &[], accept: |_| true, checkpoint_every: None, checkpoint_files: None, max_queued: None }
     }
 
     /// Walks only the subfolders of each root with these names, case ignored, and everything inside them.
@@ -60,11 +61,19 @@ impl<'env, W: Work> WalkWork<'env, W> {
         WalkWork { checkpoint_files: Some(count), ..self }
     }
 
+    /// Holds at most this many files waiting for a worker: the walk waits while the queue is full. Without it the queue has no limit.
+    pub fn max_queued(self, count: usize) -> Self {
+        WalkWork { max_queued: Some(count), ..self }
+    }
+
     /// Runs the walker and the workers on their own threads and hands the records back on the calling thread, until every root ends.
     pub fn run(self) {
         thread::scope(|scope| {
             // channels
-            let (tasks_sender, tasks_receiver) = crossbeam_channel::unbounded();
+            let (tasks_sender, tasks_receiver) = match self.max_queued {
+                Some(count) => crossbeam_channel::bounded(count),
+                None => crossbeam_channel::unbounded(),
+            };
             let (messages_sender, messages_receiver) = crossbeam_channel::unbounded();
 
             // walk
