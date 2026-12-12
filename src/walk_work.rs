@@ -1,7 +1,6 @@
 use std::num::NonZeroUsize;
 use std::panic;
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
@@ -9,8 +8,7 @@ use std::thread::Scope;
 use std::time::Duration;
 
 use crate::Event;
-use crate::Files;
-use crate::Folders;
+use crate::WalkWorkArgs;
 use crate::Work;
 use crate::events::Events;
 use crate::events::Message;
@@ -19,52 +17,39 @@ use crate::walk::Walker;
 use crate::work::Queue;
 use crate::work::error_from_panic;
 
-/// Settings of a run: one walker thread that submits the files of each root that need work, and worker threads that process them.
+/// Settings of a run, created by `Work::walk`: one walker thread that submits the files of each selected root that need work, and worker threads that process them.
 pub struct WalkWork<'env, W: Work> {
     work: &'env W,
     roots: &'env [&'env W::Root],
-    selection: &'env [PathBuf],
-    workers: NonZeroUsize,
-    folders: Folders,
-    files: Files,
-    overwrite: bool,
-    limit: Option<NonZeroUsize>,
+    args: &'env WalkWorkArgs,
+    folders: &'static [&'static str],
+    extensions: &'static [&'static str],
+    accept: fn(&str) -> bool,
     tick_every: Option<Duration>,
 }
 
 impl<'env, W: Work> WalkWork<'env, W> {
-    /// Creates a run of the work over the roots with this many worker threads, and as many threads walking each root.
-    pub fn new(work: &'env W, roots: &'env [&'env W::Root], workers: NonZeroUsize) -> Self {
-        WalkWork { work, roots, selection: &[], workers, folders: Folders::All, files: Files::All, overwrite: false, limit: None, tick_every: None }
+    /// Creates a run of the work over the roots with the arguments, walking every folder and taking every file.
+    pub(crate) fn new(work: &'env W, roots: &'env [&'env W::Root], args: &'env WalkWorkArgs) -> Self {
+        WalkWork { work, roots, args, folders: &[], extensions: &[], accept: |_| true, tick_every: None }
     }
 
-    /// Creates a run of the work over the roots inside the selected root folders, with the workers, limit and overwrite of the command-line arguments.
-    #[cfg(feature = "clap")]
-    pub fn from_args(work: &'env W, roots: &'env [&'env W::Root], args: &'env crate::WalkWorkArgs) -> Self {
-        WalkWork { selection: &args.roots, ..WalkWork::new(work, roots, args.parallel).limit(args.limit).overwrite(args.overwrite) }
-    }
-
-    /// Sets the folders of each root the walk goes into.
-    pub fn folders(self, folders: Folders) -> Self {
+    /// Walks only the subfolders of each root with these names, case ignored, and everything inside them.
+    pub fn folders(self, folders: &'static [&'static str]) -> Self {
         WalkWork { folders, ..self }
     }
 
-    /// Sets the files the walk takes.
-    pub fn files(self, files: Files) -> Self {
-        WalkWork { files, ..self }
+    /// Takes only the files with these extensions, case ignored.
+    pub fn extensions(self, extensions: &'static [&'static str]) -> Self {
+        WalkWork { extensions, ..self }
     }
 
-    /// Sets whether saved files are processed again even when their size is unchanged.
-    pub fn overwrite(self, overwrite: bool) -> Self {
-        WalkWork { overwrite, ..self }
+    /// Takes only the files whose name the function accepts.
+    pub fn accept(self, accept: fn(&str) -> bool) -> Self {
+        WalkWork { accept, ..self }
     }
 
-    /// Sets the most files submitted to the workers in the whole run, or no maximum.
-    pub fn limit(self, limit: Option<NonZeroUsize>) -> Self {
-        WalkWork { limit, ..self }
-    }
-
-    /// Sets the interval of `Event::Tick`.
+    /// Sends `Event::Tick` at this interval.
     pub fn tick_every(self, interval: Duration) -> Self {
         WalkWork { tick_every: Some(interval), ..self }
     }
@@ -72,19 +57,20 @@ impl<'env, W: Work> WalkWork<'env, W> {
     /// Starts the walker and the workers on threads of the scope, and returns their events.
     pub fn start<'scope>(self, scope: &'scope Scope<'scope, 'env>) -> impl Iterator<Item = Event<W>> {
         // channels
-        let (tasks_sender, tasks_receiver) = crossbeam_channel::unbounded::<Submitted>();
-        let (messages_sender, messages_receiver) = crossbeam_channel::unbounded::<Message<W>>();
+        let (tasks_sender, tasks_receiver) = crossbeam_channel::unbounded();
+        let (messages_sender, messages_receiver) = crossbeam_channel::unbounded();
 
         // walk
         let walker = Walker {
             work: self.work,
             roots: self.roots,
-            selection: self.selection,
+            selection: &self.args.roots,
             folders: self.folders,
-            files: self.files,
-            threads: self.workers,
-            overwrite: self.overwrite,
-            remaining: AtomicUsize::new(self.limit.map_or(usize::MAX, NonZeroUsize::get)),
+            extensions: self.extensions,
+            accept: self.accept,
+            threads: self.args.parallel,
+            overwrite: self.args.overwrite,
+            remaining: AtomicUsize::new(self.args.limit.map_or(usize::MAX, NonZeroUsize::get)),
             closed: AtomicBool::new(false),
             queue: Arc::new(Queue::default()),
             tasks: tasks_sender,
@@ -93,7 +79,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
         scope.spawn(move || walker.walk_roots());
 
         // work
-        for _ in 0..self.workers.get() {
+        for _ in 0..self.args.parallel.get() {
             let (work, tasks, messages) = (self.work, tasks_receiver.clone(), messages_sender.clone());
             scope.spawn(move || {
                 for Submitted { root, task } in tasks {

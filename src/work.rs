@@ -6,9 +6,11 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use crate::Error;
+use crate::WalkWork;
+use crate::WalkWorkArgs;
 
 /// Work done on the files of some roots: what an earlier run saved for each root, and how to process one file.
-pub trait Work: Sync {
+pub trait Work: Sync + Sized {
     /// Root to walk, such as a platform.
     type Root: Sync;
     /// What an earlier run saved for a file, handed back for the files the walk keeps.
@@ -24,6 +26,11 @@ pub trait Work: Sync {
 
     /// Processes one file on a worker thread.
     fn process(&self, task: &Task) -> Result<Self::Output, Error>;
+
+    /// Creates a run of the work over the roots inside the selected root folders, with the workers, limit and overwrite of the arguments.
+    fn walk<'env>(&'env self, roots: &'env [&'env Self::Root], args: &'env WalkWorkArgs) -> WalkWork<'env, Self> {
+        WalkWork::new(self, roots, args)
+    }
 }
 
 /// File an earlier run saved for a root.

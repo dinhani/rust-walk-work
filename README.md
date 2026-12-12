@@ -25,7 +25,7 @@ The work is a `Work` trait implementation:
 | `process`     | workers | Processes one file                                                       |
 
 ```rust
-use walk_work::{Event, Files, Folders, SavedFile, Task, WalkWork, Work};
+use walk_work::{Event, SavedFile, Task, Walk, WalkWorkArgs, Work};
 
 struct CoverRendering {
     overwrite: bool,
@@ -50,14 +50,13 @@ impl Work for CoverRendering {
 }
 ```
 
-The settings go through the `WalkWork` builder, and `start` returns the events:
+`walk` creates a run over the roots with the run arguments; its settings are methods, and `start` returns the events:
 
 ```rust
 thread::scope(|scope| {
-    let events = WalkWork::new(&covers, &platforms, workers)
-        .folders(Folders::Named(&["manuals"]))
-        .files(Files::Extensions(&["pdf"]))
-        .limit(limit)
+    let events = covers.walk(&platforms, &args)
+        .folders(&["manuals"])
+        .extensions(&["pdf"])
         .tick_every(Duration::from_secs(30))
         .start(scope);
 
@@ -74,15 +73,14 @@ thread::scope(|scope| {
 });
 ```
 
-`roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
+| Setting      | Does                                                                          |
+| ------------ | ----------------------------------------------------------------------------- |
+| `folders`    | Walks only the root subfolders with these names, case ignored                 |
+| `extensions` | Takes only the files with these extensions, case ignored                      |
+| `accept`     | Takes only the files whose name the `fn` accepts                              |
+| `tick_every` | Sends `Event::Tick` at this interval                                          |
 
-| Setting      | Does                                                                                         |
-| ------------ | -------------------------------------------------------------------------------------------- |
-| `folders`    | `Folders::All`, or `Folders::Named` to walk only the root subfolders with those names        |
-| `files`      | `Files::All`, `Files::Extensions` to take files by extension, or `Files::Matching` with a `fn` |
-| `overwrite`  | Processes saved files again even when their size is unchanged                                |
-| `limit`      | Submits at most this many files in the whole run                                             |
-| `tick_every` | Sends `Event::Tick` at this interval                                                         |
+`roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 
 `Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, and `queue_is_empty()`, which tells whether other files wait for a worker.
 
@@ -111,7 +109,7 @@ thread::scope(|scope| {
 
 ## Arguments
 
-With the `clap` feature, `WalkWorkArgs` holds the command-line arguments of a run, to flatten into a `clap` parser, and `WalkWork::from_args` takes the roots selection, workers, limit and overwrite from it:
+`WalkWorkArgs` holds the arguments of a run. With the `clap` feature, it flattens into a `clap` parser:
 
 ```toml
 walk-work = { git = "https://github.com/dinhani/rust-walk-work", tag = "v0.1.0", features = ["clap"] }
@@ -123,14 +121,12 @@ struct Args {
     #[command(flatten)]
     run: WalkWorkArgs,
 }
-
-let events = WalkWork::from_args(&covers, &platforms, &args.run).start(scope);
 ```
 
 | Argument            | Does                                                                         |
 | ------------------- | ---------------------------------------------------------------------------- |
 | `roots`             | Root folders to walk; a root is walked when its folder is inside one of them |
 | `-j`, `--parallel`  | Parallel workers, the CPU count by default; the last one given wins          |
-| `-f`, `--overwrite` | Process files already done                                                   |
+| `-f`, `--overwrite` | Process files already done, even when their size is unchanged                |
 | `-n`, `--limit`     | Process at most N files                                                      |
 | `-l`, `--log`       | `progress` (totals every few seconds) or `files` (one line per file)         |

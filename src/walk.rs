@@ -1,4 +1,3 @@
-use std::ffi::OsStr;
 use std::num::NonZeroUsize;
 use std::panic;
 use std::panic::AssertUnwindSafe;
@@ -12,7 +11,6 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use crossbeam_channel::Sender;
-use ignore::DirEntry;
 use ignore::WalkBuilder;
 use ignore::WalkState;
 
@@ -26,47 +24,6 @@ use crate::work::Queue;
 use crate::work::error_from_panic;
 
 const PATH_CAPACITY: usize = 512;
-
-/// Folders of a root that a walk goes into.
-#[derive(Clone, Copy)]
-pub enum Folders {
-    /// Every folder.
-    All,
-    /// Only the subfolders of the root with one of these names, case ignored, and everything inside them.
-    Named(&'static [&'static str]),
-}
-
-impl Folders {
-    /// Tells whether a walk goes into a folder or takes a file: with named folders, only what is inside them.
-    fn includes(self, entry: &DirEntry) -> bool {
-        match self {
-            Folders::All => true,
-            Folders::Named(names) => entry.depth() != 1 || (entry.file_type().is_some_and(|kind| kind.is_dir()) && names.iter().any(|name| entry.file_name().eq_ignore_ascii_case(name))),
-        }
-    }
-}
-
-/// Files of a root that a walk takes.
-#[derive(Clone, Copy)]
-pub enum Files {
-    /// Every file.
-    All,
-    /// Only the files with one of these extensions, case ignored.
-    Extensions(&'static [&'static str]),
-    /// Only the files whose name the function accepts.
-    Matching(fn(&OsStr) -> bool),
-}
-
-impl Files {
-    /// Tells whether a walk takes a file by its name.
-    fn includes(self, file_name: &OsStr) -> bool {
-        match self {
-            Files::All => true,
-            Files::Extensions(extensions) => Path::new(file_name).extension().is_some_and(|extension| extensions.iter().any(|wanted| extension.eq_ignore_ascii_case(wanted))),
-            Files::Matching(accepts) => accepts(file_name),
-        }
-    }
-}
 
 /// What the walk of a root found, from the files an earlier run saved.
 pub struct Walk<S> {
@@ -121,8 +78,9 @@ pub(crate) struct Walker<'env, W: Work> {
     pub work: &'env W,
     pub roots: &'env [&'env W::Root],
     pub selection: &'env [PathBuf],
-    pub folders: Folders,
-    pub files: Files,
+    pub folders: &'static [&'static str],
+    pub extensions: &'static [&'static str],
+    pub accept: fn(&str) -> bool,
     pub threads: NonZeroUsize,
     pub overwrite: bool,
     pub remaining: AtomicUsize,
@@ -185,10 +143,17 @@ impl<W: Work> Walker<'_, W> {
                     }
                 };
                 let directory = found.file_type().is_some_and(|kind| kind.is_dir());
-                if !self.folders.includes(&found) {
+                if found.depth() == 1 && !self.folders.is_empty() && !(directory && self.folders.iter().any(|name| found.file_name().eq_ignore_ascii_case(name))) {
                     return if directory { WalkState::Skip } else { WalkState::Continue };
                 }
-                if directory || !found.file_type().is_some_and(|kind| kind.is_file()) || !self.files.includes(found.file_name()) {
+                if directory || !found.file_type().is_some_and(|kind| kind.is_file()) {
+                    return WalkState::Continue;
+                }
+                let Some(name) = found.file_name().to_str() else {
+                    return WalkState::Continue;
+                };
+                let extension_taken = self.extensions.is_empty() || Path::new(name).extension().is_some_and(|extension| self.extensions.iter().any(|wanted| extension.eq_ignore_ascii_case(wanted)));
+                if !extension_taken || !(self.accept)(name) {
                     return WalkState::Continue;
                 }
                 let Some(suffix) = found.path().strip_prefix(folder).ok().and_then(Path::to_str) else {

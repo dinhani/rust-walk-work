@@ -7,17 +7,17 @@ use std::time::Duration;
 use tempfile::TempDir;
 use walk_work::Error;
 use walk_work::Event;
-use walk_work::Files;
-use walk_work::Folders;
+use walk_work::LogPattern;
 use walk_work::SavedFile;
 use walk_work::Task;
 use walk_work::Walk;
 use walk_work::WalkWork;
+use walk_work::WalkWorkArgs;
 use walk_work::Work;
 
 const WORKERS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
-/// Work over text files with some files saved, failing or panicking on one, that returns the relative path.
+/// Work over the files of a test root with some files saved, failing or panicking on one, that returns the relative path.
 #[derive(Default)]
 struct TextFiles {
     saved: &'static [(&'static str, u64)],
@@ -65,9 +65,9 @@ fn create_root(files: &[&str]) -> TempDir {
     dir
 }
 
-/// Creates a run of the work over the roots that takes the `.txt` files.
-fn create_walk_work<'env>(work: &'env TextFiles, roots: &'env [&'env PathBuf]) -> WalkWork<'env, TextFiles> {
-    WalkWork::new(work, roots, WORKERS).files(Files::Extensions(&["txt"]))
+/// Creates the arguments of a run with every root, the test workers, and no limit.
+fn create_args() -> WalkWorkArgs {
+    WalkWorkArgs { roots: Vec::new(), parallel: WORKERS, overwrite: false, limit: None, log: LogPattern::Progress }
 }
 
 /// Runs the work and collects its events.
@@ -99,7 +99,7 @@ fn processes_taken_files_then_finishes() {
     let dir = create_root(&["a.txt", "b.txt", "c.png"]);
     let (work, root) = (TextFiles::default(), dir.path().to_path_buf());
 
-    let events = run(create_walk_work(&work, &[&root]));
+    let events = run(work.walk(&[&root], &create_args()).extensions(&["txt"]));
 
     assert_eq!(processed(&events), ["a.txt", "b.txt"]);
     assert!(matches!(events.last(), Some(Event::Finished { root: 0, .. })));
@@ -110,7 +110,7 @@ fn skips_saved_files_with_same_size() {
     let dir = create_root(&["same.txt", "changed.txt", "new.txt"]);
     let (work, root) = (TextFiles { saved: &[("same.txt", 1), ("changed.txt", 9)], ..TextFiles::default() }, dir.path().to_path_buf());
 
-    let events = run(create_walk_work(&work, &[&root]));
+    let events = run(work.walk(&[&root], &create_args()).extensions(&["txt"]));
 
     assert_eq!(processed(&events), ["changed.txt", "new.txt"]);
     assert!(events.iter().any(|event| matches!(event, Event::Skipped { task, .. } if task.relative == "same.txt")));
@@ -122,7 +122,7 @@ fn complete_walk_removes_missing_files() {
     let dir = create_root(&["a.txt"]);
     let (work, root) = (TextFiles { saved: &[("a.txt", 1), ("gone.txt", 1)], ..TextFiles::default() }, dir.path().to_path_buf());
 
-    let events = run(create_walk_work(&work, &[&root]));
+    let events = run(work.walk(&[&root], &create_args()).extensions(&["txt"]));
 
     let walk = finished(&events);
     assert_eq!((walk.removed, walk.kept_missing), (1, 0));
@@ -134,7 +134,7 @@ fn limit_stops_walk_and_keeps_missing_files() {
     let dir = create_root(&["a.txt", "b.txt", "c.txt"]);
     let (work, root) = (TextFiles { saved: &[("gone.txt", 1)], ..TextFiles::default() }, dir.path().to_path_buf());
 
-    let events = run(create_walk_work(&work, &[&root]).limit(NonZeroUsize::new(1)));
+    let events = run(work.walk(&[&root], &WalkWorkArgs { limit: NonZeroUsize::new(1), ..create_args() }).extensions(&["txt"]));
 
     let walk = finished(&events);
     assert_eq!(processed(&events).len(), 1);
@@ -147,30 +147,41 @@ fn overwrite_processes_saved_files() {
     let dir = create_root(&["a.txt"]);
     let (work, root) = (TextFiles { saved: &[("a.txt", 1)], ..TextFiles::default() }, dir.path().to_path_buf());
 
-    let events = run(create_walk_work(&work, &[&root]).overwrite(true));
+    let events = run(work.walk(&[&root], &WalkWorkArgs { overwrite: true, ..create_args() }).extensions(&["txt"]));
 
     assert_eq!(processed(&events), ["a.txt"]);
     assert!(finished(&events).kept.is_empty());
 }
 
 #[test]
-fn named_folders_walk_only_those_folders() {
+fn folders_walk_only_those_folders() {
     let dir = create_root(&["Manuals/a.txt", "Manuals/sub/b.txt", "other/c.txt", "d.txt"]);
     let (work, root) = (TextFiles::default(), dir.path().to_path_buf());
 
-    let events = run(create_walk_work(&work, &[&root]).folders(Folders::Named(&["manuals"])));
+    let events = run(work.walk(&[&root], &create_args()).folders(&["manuals"]));
 
     assert_eq!(processed(&events), ["Manuals/a.txt", "Manuals/sub/b.txt"]);
 }
 
 #[test]
-fn matching_files_take_only_accepted_names() {
+fn accept_takes_only_accepted_names() {
     let dir = create_root(&["a.txt", "a-frame.txt", "b.png"]);
     let (work, root) = (TextFiles::default(), dir.path().to_path_buf());
 
-    let events = run(create_walk_work(&work, &[&root]).files(Files::Matching(|name| name.to_str().is_some_and(|name| !name.contains("frame")))));
+    let events = run(work.walk(&[&root], &create_args()).accept(|name| !name.contains("frame")));
 
     assert_eq!(processed(&events), ["a.txt", "b.png"]);
+}
+
+#[test]
+fn roots_select_root_folders() {
+    let (first, second) = (create_root(&["a.txt"]), create_root(&["b.txt"]));
+    let (work, first_root, second_root) = (TextFiles::default(), first.path().to_path_buf(), second.path().to_path_buf());
+
+    let events = run(work.walk(&[&first_root, &second_root], &WalkWorkArgs { roots: vec![second_root.clone()], ..create_args() }).extensions(&["txt"]));
+
+    assert_eq!(processed(&events), ["b.txt"]);
+    assert!(matches!(events.as_slice(), [.., Event::Finished { root: 1, .. }]));
 }
 
 #[test]
@@ -178,7 +189,7 @@ fn failed_file_still_finishes_root() {
     let dir = create_root(&["a.txt", "b.txt"]);
     let (work, root) = (TextFiles { failing: Some("a.txt"), ..TextFiles::default() }, dir.path().to_path_buf());
 
-    let events = run(create_walk_work(&work, &[&root]));
+    let events = run(work.walk(&[&root], &create_args()).extensions(&["txt"]));
 
     assert!(events.iter().any(|event| matches!(event, Event::Failed { task, .. } if task.relative == "a.txt")));
     assert!(matches!(events.last(), Some(Event::Finished { root: 0, .. })));
@@ -189,7 +200,7 @@ fn panicking_file_fails_and_root_finishes() {
     let dir = create_root(&["a.txt", "b.txt"]);
     let (work, root) = (TextFiles { panicking: Some("a.txt"), ..TextFiles::default() }, dir.path().to_path_buf());
 
-    let events = run(create_walk_work(&work, &[&root]));
+    let events = run(work.walk(&[&root], &create_args()).extensions(&["txt"]));
 
     assert!(events.iter().any(|event| matches!(event, Event::Failed { task, error, .. } if task.relative == "a.txt" && error.to_string() == "panicked: panicking file")));
     assert_eq!(processed(&events), ["b.txt"]);
@@ -201,7 +212,7 @@ fn load_error_fails_walk() {
     let dir = create_root(&["a.txt"]);
     let (work, missing, root) = (TextFiles::default(), dir.path().join("missing"), dir.path().to_path_buf());
 
-    let events = run(create_walk_work(&work, &[&missing, &root]));
+    let events = run(work.walk(&[&missing, &root], &create_args()).extensions(&["txt"]));
 
     assert!(matches!(events.first(), Some(Event::WalkFailed { root: 0, .. })));
     assert!(matches!(events.last(), Some(Event::Finished { root: 1, .. })));
@@ -212,7 +223,7 @@ fn empty_root_finishes() {
     let dir = create_root(&[]);
     let (work, root) = (TextFiles::default(), dir.path().to_path_buf());
 
-    let events = run(create_walk_work(&work, &[&root]));
+    let events = run(work.walk(&[&root], &create_args()).extensions(&["txt"]));
 
     assert!(matches!(events.as_slice(), [Event::Finished { root: 0, walk }] if !walk.changed()));
 }
@@ -222,30 +233,7 @@ fn ticks_each_interval() {
     let dir = create_root(&["a.txt"]);
     let (work, root) = (TextFiles { delay: Duration::from_millis(100), ..TextFiles::default() }, dir.path().to_path_buf());
 
-    let events = run(create_walk_work(&work, &[&root]).tick_every(Duration::from_millis(10)));
+    let events = run(work.walk(&[&root], &create_args()).tick_every(Duration::from_millis(10)));
 
     assert!(events.iter().any(|event| matches!(event, Event::Tick)));
-}
-
-#[cfg(feature = "clap")]
-#[test]
-fn args_roots_select_root_folders() {
-    use clap::Parser;
-    use walk_work::WalkWorkArgs;
-
-    /// Command that flattens the run arguments.
-    #[derive(Parser)]
-    struct Command {
-        #[command(flatten)]
-        run: WalkWorkArgs,
-    }
-
-    let (first, second) = (create_root(&["a.txt"]), create_root(&["b.txt"]));
-    let (work, first_root, second_root) = (TextFiles::default(), first.path().to_path_buf(), second.path().to_path_buf());
-    let args = Command::parse_from(["program", second.path().to_str().unwrap()]).run;
-
-    let events = run(WalkWork::from_args(&work, &[&first_root, &second_root], &args));
-
-    assert_eq!(processed(&events), ["b.txt"]);
-    assert!(matches!(events.as_slice(), [.., Event::Finished { root: 1, .. }]));
 }
