@@ -13,7 +13,7 @@ walk-work = { git = "https://github.com/dinhani/rust-walk-work", tag = "v0.1.0" 
 
 ## Usage
 
-The work is a `Work` trait implementation. Its records are what a run saves for each file, in the client's own type: `load` returns the ones saved before, `process` returns a new one, and `finished` gets them all back once the root ends.
+The work is a `Work` trait implementation. Its records are what a run saves for each file, in the client's own type: `load` returns the ones saved before, `work` returns a new one, and `finished` gets them all back once the root ends.
 
 | Item          | Runs on | Does                                                                                     |
 | ------------- | ------- | ---------------------------------------------------------------------------------------- |
@@ -22,7 +22,7 @@ The work is a `Work` trait implementation. Its records are what a run saves for 
 | `load`        | walk    | Returns the records saved before for a root                                              |
 | `record_path` | walk    | Returns the path of the file of a record, relative to the root                           |
 | `record_size` | walk    | Returns the size of the file of a record when it was saved                               |
-| `process`     | workers | Processes one file into its record                                                       |
+| `work`        | workers | Processes one file into its record                                                       |
 | `skipped`     | walk    | Gets a file with a record of the same size; optional                                     |
 | `file_failed` | workers | Gets a file that failed to process, with the error                                       |
 | `walk_failed` | walk    | Gets a root whose `load` failed, so it is not walked, or whose entry could not be read   |
@@ -52,7 +52,7 @@ impl Work for CoverRendering {
         cover.size
     }
 
-    fn process(&self, task: &Task) -> anyhow::Result<Cover> {
+    fn work(&self, task: &Task) -> anyhow::Result<Cover> {
         render_cover(&task.path, self.overwrite)
     }
 

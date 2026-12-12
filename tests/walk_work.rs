@@ -45,7 +45,7 @@ impl Work for TextFiles {
         1
     }
 
-    fn process(&self, task: &Task) -> anyhow::Result<String> {
+    fn work(&self, task: &Task) -> anyhow::Result<String> {
         if self.slow == Some(task.relative.as_str()) {
             thread::sleep(Duration::from_millis(100));
         }

@@ -102,7 +102,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 scope.spawn(move || {
                     for Submitted { root, task } in tasks {
                         task.queue.pop();
-                        let processed = work.process(&task);
+                        let processed = work.work(&task);
                         let message = match processed {
                             Ok(record) => Message::Processed { root, record },
                             Err(error) => {

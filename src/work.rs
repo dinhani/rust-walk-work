@@ -12,7 +12,7 @@ use crate::WalkWorkArgs;
 pub trait Work: Sync + Sized {
     /// Root to walk, such as a platform, with the path of its folder.
     type Root: Sync + AsRef<Path>;
-    /// What a run saves for one file: loaded for the files done before, and returned by `process`.
+    /// What a run saves for one file: loaded for the files done before, and returned by `work`.
     type Record: Send + Sync;
 
     /// Loads the records an earlier run saved for a root.
@@ -25,7 +25,7 @@ pub trait Work: Sync + Sized {
     fn record_size(record: &Self::Record) -> u64;
 
     /// Processes one file on a worker thread into its record.
-    fn process(&self, task: &Task) -> anyhow::Result<Self::Record>;
+    fn work(&self, task: &Task) -> anyhow::Result<Self::Record>;
 
     /// Called on a walk thread for a file with a record of the same size; does nothing by default.
     fn skipped(&self, _task: &Task) {}
