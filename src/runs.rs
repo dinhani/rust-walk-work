@@ -18,6 +18,12 @@ pub(crate) enum Message<W: Work> {
     Walked { root: usize, walk: Walk<W::Record> },
 }
 
+/// When the run calls `checkpoint`: every interval, and for a root once this many of its files were processed since its last checkpoint.
+pub(crate) struct Checkpoints {
+    pub every: Option<Duration>,
+    pub files: Option<usize>,
+}
+
 /// Roots being walked, on the calling thread: the records processed for each one, handed back at each checkpoint and once the root ends.
 pub(crate) struct Runs<'env, W: Work> {
     work: &'env W,
@@ -31,25 +37,22 @@ impl<'env, W: Work> Runs<'env, W> {
         Runs { work, roots, runs: HashMap::new() }
     }
 
-    /// Receives the messages until the walker and every worker end, calling `checkpoint` every interval and `finished` once a root ends.
-    pub fn collect(mut self, messages: &Receiver<Message<W>>, checkpoint_every: Option<Duration>) {
+    /// Receives the messages until the walker and every worker end, calling `checkpoint` every interval or file count and `finished` once a root ends.
+    pub fn collect(mut self, messages: &Receiver<Message<W>>, checkpoints: &Checkpoints) {
         let mut checkpointed = Instant::now();
         loop {
             // checkpoint
-            if let Some(every) = checkpoint_every
+            if let Some(every) = checkpoints.every
                 && checkpointed.elapsed() >= every
             {
                 checkpointed = Instant::now();
                 for (root, run) in &mut self.runs {
-                    if run.checkpointed < run.added.len() {
-                        self.work.checkpoint(self.roots[*root], &run.added[run.checkpointed..]);
-                        run.checkpointed = run.added.len();
-                    }
+                    run.checkpoint(self.work, self.roots[*root]);
                 }
             }
 
             // receive
-            let received = match checkpoint_every {
+            let received = match checkpoints.every {
                 Some(every) => messages.recv_timeout(every.saturating_sub(checkpointed.elapsed())),
                 None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
@@ -85,6 +88,15 @@ impl<'env, W: Work> Runs<'env, W> {
                 let mut records = walk.kept;
                 records.extend(added);
                 self.work.finished(self.roots[root], records, changed);
+                continue;
+            }
+
+            // checkpoint files
+            if let Some(files) = checkpoints.files
+                && let Some(run) = self.runs.get_mut(&root)
+                && run.added.len() - run.checkpointed >= files
+            {
+                run.checkpoint(self.work, self.roots[root]);
             }
         }
     }
@@ -102,6 +114,14 @@ impl<R> RootRun<R> {
     /// Creates the progress of a root before any of its messages.
     fn new() -> Self {
         RootRun { walk: None, added: Vec::new(), checkpointed: 0, returned: 0 }
+    }
+
+    /// Hands the records processed since the last checkpoint to `Work::checkpoint`, when there are any.
+    fn checkpoint<W: Work<Record = R>>(&mut self, work: &W, root: &W::Root) {
+        if self.checkpointed < self.added.len() {
+            work.checkpoint(root, &self.added[self.checkpointed..]);
+            self.checkpointed = self.added.len();
+        }
     }
 
     /// Tells whether the walk ended and every file it submitted came back.

@@ -91,12 +91,13 @@ covers.walk(&platforms, &args)
     .run();
 ```
 
-| Setting            | Does                                                          |
-| ------------------ | ------------------------------------------------------------- |
-| `folders`          | Walks only the root subfolders with these names, case ignored |
-| `extensions`       | Takes only the files with these extensions, case ignored      |
-| `accept`           | Takes only the files whose name the `fn` accepts              |
-| `checkpoint_every` | Calls `checkpoint` at this interval                           |
+| Setting                  | Does                                                                                               |
+| ------------------------ | -------------------------------------------------------------------------------------------------- |
+| `folders`                | Walks only the root subfolders with these names, case ignored                                      |
+| `extensions`             | Takes only the files with these extensions, case ignored                                           |
+| `accept`                 | Takes only the files whose name the `fn` accepts                                                   |
+| `checkpoint_every`       | Calls `checkpoint` at this interval                                                                |
+| `checkpoint_every_files` | Calls `checkpoint` for a root once this many of its files were processed since its last checkpoint |
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 

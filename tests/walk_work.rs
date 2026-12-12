@@ -249,3 +249,13 @@ fn checkpoints_processed_records_each_interval() {
 
     assert_eq!(work.checkpoints.into_iter().collect::<Vec<_>>(), [vec!["a.txt".to_owned()]]);
 }
+
+#[test]
+fn checkpoints_every_file_count() {
+    let (dir, work) = (create_root(&["a.txt", "b.txt", "c.txt"]), TextFiles { slow: Some("c.txt"), ..TextFiles::default() });
+
+    work.walk(&[&dir.path().to_path_buf()], &create_args()).checkpoint_every_files(2).run();
+
+    assert_eq!(sorted(work.checkpoints.iter().flat_map(|(_, records)| records)), ["a.txt", "b.txt"]);
+    assert_eq!(finished_records(&work), ["a.txt", "b.txt", "c.txt"]);
+}

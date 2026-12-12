@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use crate::WalkWorkArgs;
 use crate::Work;
+use crate::runs::Checkpoints;
 use crate::runs::Message;
 use crate::runs::Runs;
 use crate::walk::Submitted;
@@ -25,12 +26,13 @@ pub struct WalkWork<'env, W: Work> {
     extensions: &'static [&'static str],
     accept: fn(&str) -> bool,
     checkpoint_every: Option<Duration>,
+    checkpoint_files: Option<usize>,
 }
 
 impl<'env, W: Work> WalkWork<'env, W> {
     /// Creates a run of the work over the roots with the arguments, walking every folder and taking every file.
     pub(crate) fn new(work: &'env W, roots: &'env [&'env W::Root], args: &'env WalkWorkArgs) -> Self {
-        WalkWork { work, roots, args, folders: &[], extensions: &[], accept: |_| true, checkpoint_every: None }
+        WalkWork { work, roots, args, folders: &[], extensions: &[], accept: |_| true, checkpoint_every: None, checkpoint_files: None }
     }
 
     /// Walks only the subfolders of each root with these names, case ignored, and everything inside them.
@@ -51,6 +53,11 @@ impl<'env, W: Work> WalkWork<'env, W> {
     /// Calls `Work::checkpoint` at this interval.
     pub fn checkpoint_every(self, interval: Duration) -> Self {
         WalkWork { checkpoint_every: Some(interval), ..self }
+    }
+
+    /// Calls `Work::checkpoint` for a root once this many of its files were processed since its last checkpoint.
+    pub fn checkpoint_every_files(self, count: usize) -> Self {
+        WalkWork { checkpoint_files: Some(count), ..self }
     }
 
     /// Runs the walker and the workers on their own threads and hands the records back on the calling thread, until every root ends.
@@ -101,7 +108,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
 
             // collect
             drop(messages_sender);
-            Runs::new(self.work, self.roots).collect(&messages_receiver, self.checkpoint_every);
+            Runs::new(self.work, self.roots).collect(&messages_receiver, &Checkpoints { every: self.checkpoint_every, files: self.checkpoint_files });
         });
     }
 }
