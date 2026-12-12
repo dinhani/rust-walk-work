@@ -19,7 +19,6 @@ use crate::walk::resolve_folder;
 use crate::work::Queues;
 
 const WORK_QUEUED_PER_WORKER: usize = 2;
-const IO_THREADS_PER_WALK_THREAD: usize = 4;
 
 /// Settings of a run, created by `Work::walk`: I/O threads shared by the walk, that lists the files of each selected root and submits the ones that need work, and the readers that read them; worker threads that process them; and the calling thread that hands the records back.
 pub struct WalkWork<'env, W: Work> {
@@ -76,12 +75,12 @@ impl<'env, W: Work> WalkWork<'env, W> {
         WalkWork { max_work_queued: Some(count), ..self }
     }
 
-    /// Runs the walk, the readers and the workers on their own threads and hands the records back on the calling thread, until every root ends. The walk takes one I/O thread in four, at least one, and the readers the rest; a walk thread waiting on a full read queue lends its thread to the readers, and the readers take every I/O thread once the walk ends.
+    /// Runs the walk, the readers and the workers on their own threads and hands the records back on the calling thread, until every root ends. The walk takes `threads_walk` I/O threads, half without it, and the readers the rest; a walk thread waiting on a full read queue lends its thread to the readers, and the readers take every I/O thread once the walk ends.
     pub fn run(self) {
         let selection: Vec<PathBuf> = self.args.roots.iter().map(|root| resolve_folder(root)).collect();
         let queues = Arc::new(Queues::default());
         let threads_io = self.args.threads_io.get();
-        let threads_walk = NonZeroUsize::new(threads_io / IO_THREADS_PER_WALK_THREAD).unwrap_or(NonZeroUsize::MIN);
+        let threads_walk = self.args.threads_walk.unwrap_or(NonZeroUsize::new(threads_io / 2).unwrap_or(NonZeroUsize::MIN)).min(self.args.threads_io);
         let slots = Slots::new(threads_io, threads_io - threads_walk.get());
         thread::scope(|scope| {
             // channels

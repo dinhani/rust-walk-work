@@ -11,6 +11,10 @@ pub struct WalkWorkArgs {
     #[cfg_attr(feature = "clap", arg(long, default_value_t = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN), overrides_with = "threads_io"))]
     pub threads_io: NonZeroUsize,
 
+    /// I/O threads the walk takes while it runs, at most all of them; the readers take the rest. Half without it.
+    #[cfg_attr(feature = "clap", arg(long, overrides_with = "threads_walk"))]
+    pub threads_walk: Option<NonZeroUsize>,
+
     /// Threads that process the files.
     #[cfg_attr(feature = "clap", arg(long, default_value_t = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN), overrides_with = "threads_work"))]
     pub threads_work: NonZeroUsize,
