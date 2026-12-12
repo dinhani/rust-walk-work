@@ -2,7 +2,7 @@
 
 Walks folders in parallel, hands the files that need work to worker threads, and returns what happened as events.
 
-A run has one walker thread, which walks the roots one after the other and submits the files that need work, and worker threads, which process them. The calling thread reads the results as an iterator of events.
+A run has one walker thread, which walks the roots one after the other, and worker threads, which process the files. For each root, the walker skips the files an earlier run saved with the same size and submits the rest. The calling thread reads the results as an iterator of events.
 
 ## Install
 
@@ -15,53 +15,42 @@ walk-work = { git = "https://github.com/dinhani/rust-walk-work", tag = "v0.1.0" 
 
 The work is a `Work` trait implementation:
 
-| Method          | Runs on        | Does                                                        |
-| --------------- | -------------- | ----------------------------------------------------------- |
-| `folder`        | walker         | Returns the folder of a root                                |
-| `open`          | walker         | Loads what is already known about a root, before its walk   |
-| `accept`        | walker threads | Takes a file by its name, and tells what kind it is         |
-| `is_done`       | walker threads | Tells whether a file needs no work                          |
-| `create_worker` | each worker    | Creates the state a worker keeps between tasks              |
-| `process`       | workers        | Processes one task                                          |
+| Item          | Runs on        | Does                                                                     |
+| ------------- | -------------- | ------------------------------------------------------------------------ |
+| `type Root`   |                | What a root is, such as a platform                                       |
+| `type Saved`  |                | What an earlier run saved for a file, `()` when only path and size count |
+| `type Output` |                | Result of processing one file                                            |
+| `folder`      | walker         | Returns the folder of a root                                             |
+| `load`        | walker         | Returns the files an earlier run saved for a root: path, size, saved data |
+| `accept`      | walker threads | Takes a file by its name                                                 |
+| `process`     | workers        | Processes one file                                                       |
 
 ```rust
-struct Covers {
+use walk_work::{Event, Task, WalkWork, Work};
+
+struct CoverRendering {
     overwrite: bool,
 }
 
-impl Work for Covers {
+impl Work for CoverRendering {
     type Root = Platform;
-    type Known = Tracking<()>;
-    type Kind = ();
-    type Worker = ();
+    type Saved = ();
     type Output = Rendering;
 
     fn folder(&self, platform: &Platform) -> PathBuf {
         platform.folder()
     }
 
-    fn open(&self, platform: &Platform) -> Result<Tracking<()>, Error> {
-        let mut known = Tracking::with_capacity(1024, self.overwrite);
-        for (relative, size) in platform.load_covers()? {
-            known.insert(&relative, size, ());
-        }
-        Ok(known)
+    fn load(&self, platform: &Platform) -> Result<Vec<(String, u64, ())>, walk_work::Error> {
+        Ok(platform.load_covers()?.into_iter().map(|(relative, size)| (relative, size, ())).collect())
     }
 
-    fn accept(&self, file_name: &OsStr) -> Option<()> {
-        has_extension(file_name, &["pdf"]).then_some(())
+    fn accept(&self, file_name: &OsStr) -> bool {
+        walk_work::has_extension(file_name, &["pdf"])
     }
 
-    fn is_done(&self, known: &Tracking<()>, entry: &Entry) -> bool {
-        known.mark_found(&entry.relative, entry.size)
-    }
-
-    fn create_worker(&self) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn process(&self, _: &mut (), task: &Task<()>, _: &Queue) -> Result<Rendering, Error> {
-        render_cover(&task.entry.path, self.overwrite)
+    fn process(&self, task: &Task) -> Result<Rendering, walk_work::Error> {
+        render_cover(&task.path, self.overwrite)
     }
 }
 ```
@@ -79,38 +68,51 @@ thread::scope(|scope| {
     for event in events {
         match event {
             Event::Processed { root, task, output } => runs[root].add(task, output),
-            Event::Failed { task, error, .. } => error!(path = %task.entry.path.display(), %error, "Rendering failed"),
-            Event::Walked { root, known, report } => runs[root].walked(known, report),
+            Event::Failed { task, error, .. } => error!(path = %task.path.display(), %error, "Rendering failed"),
+            Event::Skipped { task, .. } => info!(path = %task.path.display(), "Skipped"),
+            Event::Walked { root, walk } => runs[root].walked(walk),
             Event::Finished { root } => runs[root].save(&platforms[root]),
             Event::Unfinished { root } => runs[root].checkpoint(&platforms[root]),
             Event::Tick => runs.checkpoint_all(&platforms),
-            Event::WalkFailed { root, error } => error!(platform = %platforms[root], %error, "Opening failed"),
+            Event::WalkFailed { root, error } => error!(platform = %platforms[root], %error, "Loading failed"),
             Event::EntryFailed { error, .. } => error!(%error, "Walking failed"),
-            Event::WorkerFailed { error } => error!(%error, "Creating worker failed"),
         }
     }
 });
 ```
 
+`Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, and `queue_is_empty()`, which tells whether other files wait for a worker.
+
 ## Events
 
-| Event          | When                                                                  |
-| -------------- | --------------------------------------------------------------------- |
-| `Processed`    | A worker processed a task                                             |
-| `Failed`       | A worker failed to process a task                                     |
-| `Walked`       | The walk of a root ended; carries what `open` loaded and the totals   |
-| `Finished`     | The walk of a root ended and every task it submitted came back        |
-| `Unfinished`   | The run ended before a root that had events finished                  |
-| `WalkFailed`   | `open` failed, so the root was not walked                             |
-| `EntryFailed`  | The walk could not read an entry; the coverage of the root is partial |
-| `WorkerFailed` | `create_worker` failed, so the run has one worker less                |
-| `Tick`         | The `tick_every` interval passed                                      |
+| Event         | When                                                                          |
+| ------------- | ----------------------------------------------------------------------------- |
+| `Processed`   | A worker processed a file                                                     |
+| `Failed`      | A worker failed to process a file                                             |
+| `Skipped`     | The walk found a file an earlier run saved with the same size                 |
+| `Walked`      | The walk of a root ended; carries a `Walk`                                    |
+| `Finished`    | The walk of a root ended and every file it submitted came back                |
+| `Unfinished`  | The run ended before a root that had events finished                          |
+| `WalkFailed`  | `load` failed, so the root was not walked                                     |
+| `EntryFailed` | The walk could not read an entry, so it keeps the saved files it did not find |
+| `Tick`        | The `tick_every` interval passed                                              |
 
 `root` is the position of the root in the roots slice. The iterator ends when the walker and every worker end.
 
+`Walk` sums up a root from its saved files:
+
+| Field          | Holds                                                                                  |
+| -------------- | -------------------------------------------------------------------------------------- |
+| `queued`       | Files submitted to the workers                                                         |
+| `removed`      | Saved files not found, removed because the walk listed every file                      |
+| `kept_missing` | Saved files not found, kept because the walk did not list every file (failed entry, limit) |
+| `kept`         | Saved files to keep: path, size, saved data                                            |
+
+With `overwrite(true)`, saved files are processed again even when their size is unchanged.
+
 ## Arguments
 
-With the `clap` feature, `WalkWorkArgs` holds the command-line arguments of a run, to flatten into a `clap` parser:
+With the `clap` feature, `WalkWorkArgs` holds the command-line arguments of a run, to flatten into a `clap` parser, and `WalkWork::from_args` takes the workers, limit and overwrite from it:
 
 ```toml
 walk-work = { git = "https://github.com/dinhani/rust-walk-work", tag = "v0.1.0", features = ["clap"] }
@@ -122,16 +124,14 @@ struct Args {
     #[command(flatten)]
     run: WalkWorkArgs,
 }
+
+let events = WalkWork::from_args(&covers, &platforms, &args.run).start(scope);
 ```
 
-| Argument           | Does                                                                   |
-| ------------------ | ---------------------------------------------------------------------- |
-| `roots`            | Root folders to scan; `includes(folder)` tells whether one is selected |
-| `-j`, `--parallel` | Parallel workers, the CPU count by default; the last one given wins    |
-| `-f`, `--overwrite`| Process files already done                                             |
-| `-n`, `--limit`    | Process at most N files                                                |
-| `-l`, `--log`      | `progress` (totals every few seconds) or `files` (one line per file)   |
-
-## Tracking
-
-`Tracking<T>` holds the files already known for a root, by relative path, with their size and a value. `mark_found` marks a file as seen when its size is unchanged, or as replaced when it changed. After the walk, `removed` counts the files gone and `into_kept` returns the files to keep. When the walk did not list every file (`WalkCoverage::Partial`, after a failed entry or the limit), the missing files are kept instead of removed.
+| Argument            | Does                                                                   |
+| ------------------- | ---------------------------------------------------------------------- |
+| `roots`             | Root folders to scan; `includes(folder)` tells whether one is selected |
+| `-j`, `--parallel`  | Parallel workers, the CPU count by default; the last one given wins    |
+| `-f`, `--overwrite` | Process files already done                                             |
+| `-n`, `--limit`     | Process at most N files                                                |
+| `-l`, `--log`       | `progress` (totals every few seconds) or `files` (one line per file)   |

@@ -8,33 +8,33 @@ use hashbrown::HashMap;
 
 use crate::Error;
 use crate::Task;
-use crate::WalkReport;
+use crate::Walk;
 use crate::Work;
 
 /// What happened during a run, in the order the calling thread receives it. `root` is the position of the root in the roots.
 pub enum Event<W: Work> {
-    /// A worker processed a task.
-    Processed { root: usize, task: Task<W::Kind>, output: W::Output },
-    /// A worker failed to process a task.
-    Failed { root: usize, task: Task<W::Kind>, error: Error },
-    /// The walk of a root ended, with what `open` loaded and the totals of the walk.
-    Walked { root: usize, known: W::Known, report: WalkReport },
-    /// The walk of a root ended and every task it submitted came back.
+    /// A worker processed a file.
+    Processed { root: usize, task: Task, output: W::Output },
+    /// A worker failed to process a file.
+    Failed { root: usize, task: Task, error: Error },
+    /// The walk found a file an earlier run saved with the same size.
+    Skipped { root: usize, task: Task },
+    /// The walk of a root ended, with what it found from the saved files.
+    Walked { root: usize, walk: Walk<W::Saved> },
+    /// The walk of a root ended and every file it submitted came back.
     Finished { root: usize },
     /// The run ended before a root that had events finished.
     Unfinished { root: usize },
-    /// `open` failed, so the root was not walked.
+    /// `load` failed, so the root was not walked.
     WalkFailed { root: usize, error: Error },
-    /// The walk could not read an entry, so the coverage of the root is partial.
+    /// The walk could not read an entry, so it keeps the saved files it did not find.
     EntryFailed { root: usize, error: ignore::Error },
-    /// `create_worker` failed, so the run has one worker less.
-    WorkerFailed { error: Error },
     /// The tick interval passed.
     Tick,
 }
 
 /// Events of a run, received on the calling thread until the walker and every worker end.
-pub struct Events<W: Work> {
+pub(crate) struct Events<W: Work> {
     events: Receiver<Event<W>>,
     runs: HashMap<usize, RootRun>,
     ready: VecDeque<Event<W>>,
@@ -95,8 +95,8 @@ impl<W: Work> Iterator for Events<W> {
                     self.runs.entry(*root).or_default().add_returned();
                     Some(*root)
                 }
-                Event::Walked { root, report, .. } => {
-                    self.runs.entry(*root).or_default().set_queued(report.queued);
+                Event::Walked { root, walk } => {
+                    self.runs.entry(*root).or_default().set_queued(walk.queued);
                     Some(*root)
                 }
                 _ => None,

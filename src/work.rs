@@ -1,75 +1,74 @@
 use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::time::SystemTime;
 
-use crate::Entry;
 use crate::Error;
 
-/// Work done on the files of some root folders: what to load per root, which files to take, and how to process one.
+/// Work done on the files of some roots: what an earlier run saved for each root, which files to take, and how to process one.
 pub trait Work: Sync {
     /// Root to walk, such as a platform.
     type Root: Sync;
-    /// What `open` loads for a root, handed back in `Event::Walked` when its walk ends.
-    type Known: Send + Sync;
-    /// What `accept` reads from a file name, carried by the task.
-    type Kind: Send;
-    /// State each worker thread keeps between tasks.
-    type Worker;
-    /// Result of processing one task.
+    /// What an earlier run saved for a file, handed back for the files the walk keeps.
+    type Saved: Send + Sync;
+    /// Result of processing one file.
     type Output: Send;
 
     /// Folder of a root.
     fn folder(&self, root: &Self::Root) -> PathBuf;
 
-    /// Loads what is already known about a root, before its walk.
-    fn open(&self, root: &Self::Root) -> Result<Self::Known, Error>;
+    /// Loads the files an earlier run saved for a root: path relative to the root, size, and saved data.
+    fn load(&self, root: &Self::Root) -> Result<Vec<(String, u64, Self::Saved)>, Error>;
 
-    /// Tells whether to take a file by its name, and what kind of file it is.
-    fn accept(&self, file_name: &OsStr) -> Option<Self::Kind>;
+    /// Tells whether to take a file by its name.
+    fn accept(&self, file_name: &OsStr) -> bool;
 
-    /// Tells whether a file needs no work; runs on the walker threads.
-    fn is_done(&self, known: &Self::Known, entry: &Entry) -> bool;
-
-    /// Creates the state of one worker thread.
-    fn create_worker(&self) -> Result<Self::Worker, Error>;
-
-    /// Processes one task on a worker thread.
-    fn process(&self, worker: &mut Self::Worker, task: &Task<Self::Kind>, queue: &Queue) -> Result<Self::Output, Error>;
+    /// Processes one file on a worker thread.
+    fn process(&self, task: &Task) -> Result<Self::Output, Error>;
 }
 
-/// File handed to the workers, with the kind `accept` read from its name.
-pub struct Task<K> {
-    /// File found by the walk.
-    pub entry: Entry,
-    /// What `accept` read from the file name.
-    pub kind: K,
+/// File found by a walk: handed to the workers, or skipped when an earlier run saved it with the same size.
+#[derive(Clone)]
+pub struct Task {
+    /// Path relative to the root folder, with `/` separators.
+    pub relative: String,
+    /// Path of the file on disk.
+    pub path: PathBuf,
+    /// Size of the file in bytes.
+    pub size: u64,
+    /// Last modified time of the file.
+    pub modified: SystemTime,
+    pub(crate) queue: Arc<Queue>,
 }
 
-/// Tasks submitted and not yet taken by a worker.
+impl Task {
+    /// Tells whether no other file waits for a worker.
+    pub fn queue_is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+}
+
+/// Files submitted to the workers and not yet taken by one.
 #[derive(Default)]
-pub struct Queue {
+pub(crate) struct Queue {
     waiting: AtomicUsize,
 }
 
 impl Queue {
-    /// Counts a task submitted to the workers.
-    pub(crate) fn push(&self) {
+    /// Counts a file submitted to the workers.
+    pub fn push(&self) {
         self.waiting.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Counts a task taken by a worker, or a submission that failed.
-    pub(crate) fn pop(&self) {
+    /// Counts a file taken by a worker, or a submission that failed.
+    pub fn pop(&self) {
         self.waiting.fetch_sub(1, Ordering::Relaxed);
     }
 
-    /// Number of tasks waiting for a worker.
-    pub fn len(&self) -> usize {
-        self.waiting.load(Ordering::Relaxed)
-    }
-
-    /// Tells whether no task waits for a worker.
+    /// Tells whether no file waits for a worker.
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.waiting.load(Ordering::Relaxed) == 0
     }
 }
