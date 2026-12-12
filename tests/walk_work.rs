@@ -91,7 +91,7 @@ fn finished(events: &[Event<TextFiles>]) -> &Saved<()> {
 
 /// Sorted relative paths of the kept files.
 fn kept(saved: &Saved<()>) -> Vec<&str> {
-    let mut paths = saved.into_iter().map(|file| file.relative.as_str()).collect::<Vec<_>>();
+    let mut paths = saved.files.iter().map(|file| file.relative.as_str()).collect::<Vec<_>>();
     paths.sort_unstable();
     paths
 }

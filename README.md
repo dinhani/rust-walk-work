@@ -100,10 +100,11 @@ thread::scope(|scope| {
 
 `root` is the position of the root in the roots slice. The iterator ends when the walker and every worker end.
 
-`Saved` holds the saved files of a root. `load` adds them with `add`; `Finished` hands back the files to keep, iterated as `SavedFile` (`relative`, `size`, `data`), with what the walk found:
+`Saved` holds the saved files of a root. `load` adds them with `add`; `Finished` hands it back with the files to keep and what the walk found:
 
 | Item           | Holds                                                                                      |
 | -------------- | ------------------------------------------------------------------------------------------ |
+| `files`        | Saved files to keep, as `SavedFile`: `relative`, `size`, `data`                            |
 | `removed`      | Saved files not found, removed because the walk listed every file                          |
 | `kept_missing` | Saved files not found, kept because the walk did not list every file (failed entry, limit) |
 | `changed()`    | Whether the walk submitted files to the workers or removed saved files                     |

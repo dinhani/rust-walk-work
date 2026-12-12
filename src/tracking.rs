@@ -17,7 +17,7 @@ impl<S> Tracking<S> {
     /// Creates the tracking of the saved files; with overwrite, every file found counts as replaced.
     pub fn from_saved(saved: Saved<S>, overwrite: bool) -> Self {
         let mut files = HashMap::with_capacity(saved.files.len());
-        for SavedFile { relative, size, data } in saved {
+        for SavedFile { relative, size, data } in saved.files {
             files.insert(relative, Tracked { size, data, seen: AtomicBool::new(false), replaced: AtomicBool::new(false) });
         }
         Tracking { files, overwrite }
