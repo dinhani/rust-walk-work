@@ -8,9 +8,8 @@ use tempfile::TempDir;
 use walk_work::Error;
 use walk_work::Event;
 use walk_work::LogPattern;
-use walk_work::SavedFile;
+use walk_work::Saved;
 use walk_work::Task;
-use walk_work::Walk;
 use walk_work::WalkWork;
 use walk_work::WalkWorkArgs;
 use walk_work::Work;
@@ -35,11 +34,14 @@ impl Work for TextFiles {
         root.clone()
     }
 
-    fn load(&self, root: &PathBuf) -> Result<Vec<SavedFile<()>>, Error> {
+    fn load(&self, root: &PathBuf, saved: &mut Saved<()>) -> Result<(), Error> {
         if !root.exists() {
             return Err("root missing".into());
         }
-        Ok(self.saved.iter().map(|(relative, size)| SavedFile { relative: relative.to_string(), size: *size, data: () }).collect())
+        for (relative, size) in self.saved {
+            saved.add(relative.to_string(), *size, ());
+        }
+        Ok(())
     }
 
     fn process(&self, task: &Task) -> Result<String, Error> {
@@ -82,14 +84,14 @@ fn processed(events: &[Event<TextFiles>]) -> Vec<&str> {
     paths
 }
 
-/// What the walk of the first finished root found.
-fn finished(events: &[Event<TextFiles>]) -> &Walk<()> {
-    events.iter().find_map(|event| if let Event::Finished { walk, .. } = event { Some(walk) } else { None }).unwrap()
+/// Saved files of the first finished root.
+fn finished(events: &[Event<TextFiles>]) -> &Saved<()> {
+    events.iter().find_map(|event| if let Event::Finished { saved, .. } = event { Some(saved) } else { None }).unwrap()
 }
 
 /// Sorted relative paths of the kept files.
-fn kept(walk: &Walk<()>) -> Vec<&str> {
-    let mut paths = walk.kept.iter().map(|saved| saved.relative.as_str()).collect::<Vec<_>>();
+fn kept(saved: &Saved<()>) -> Vec<&str> {
+    let mut paths = saved.into_iter().map(|file| file.relative.as_str()).collect::<Vec<_>>();
     paths.sort_unstable();
     paths
 }
@@ -124,9 +126,9 @@ fn complete_walk_removes_missing_files() {
 
     let events = run(work.walk(&[&root], &create_args()).extensions(&["txt"]));
 
-    let walk = finished(&events);
-    assert_eq!((walk.removed, walk.kept_missing), (1, 0));
-    assert_eq!(kept(walk), ["a.txt"]);
+    let saved = finished(&events);
+    assert_eq!((saved.removed, saved.kept_missing), (1, 0));
+    assert_eq!(kept(saved), ["a.txt"]);
 }
 
 #[test]
@@ -136,10 +138,10 @@ fn limit_stops_walk_and_keeps_missing_files() {
 
     let events = run(work.walk(&[&root], &WalkWorkArgs { limit: NonZeroUsize::new(1), ..create_args() }).extensions(&["txt"]));
 
-    let walk = finished(&events);
+    let saved = finished(&events);
     assert_eq!(processed(&events).len(), 1);
-    assert_eq!((walk.removed, walk.kept_missing), (0, 1));
-    assert_eq!(kept(walk), ["gone.txt"]);
+    assert_eq!((saved.removed, saved.kept_missing), (0, 1));
+    assert_eq!(kept(saved), ["gone.txt"]);
 }
 
 #[test]
@@ -150,7 +152,7 @@ fn overwrite_processes_saved_files() {
     let events = run(work.walk(&[&root], &WalkWorkArgs { overwrite: true, ..create_args() }).extensions(&["txt"]));
 
     assert_eq!(processed(&events), ["a.txt"]);
-    assert!(finished(&events).kept.is_empty());
+    assert!(kept(finished(&events)).is_empty());
 }
 
 #[test]
@@ -225,7 +227,7 @@ fn empty_root_finishes() {
 
     let events = run(work.walk(&[&root], &create_args()).extensions(&["txt"]));
 
-    assert!(matches!(events.as_slice(), [Event::Finished { root: 0, walk }] if !walk.changed()));
+    assert!(matches!(events.as_slice(), [Event::Finished { root: 0, saved }] if !saved.changed()));
 }
 
 #[test]

@@ -7,8 +7,8 @@ use crossbeam_channel::RecvTimeoutError;
 use hashbrown::HashMap;
 
 use crate::Error;
+use crate::Saved;
 use crate::Task;
-use crate::Walk;
 use crate::Work;
 
 /// What happened during a run, in the order the calling thread receives it. `root` is the position of the root in the roots.
@@ -19,8 +19,8 @@ pub enum Event<W: Work> {
     Failed { root: usize, task: Task, error: Error },
     /// The walk found a file an earlier run saved with the same size.
     Skipped { root: usize, task: Task },
-    /// The walk of a root ended and every file it submitted came back, with what it found from the saved files.
-    Finished { root: usize, walk: Walk<W::Saved> },
+    /// The walk of a root ended and every file it submitted came back, with the saved files to keep and what the walk found.
+    Finished { root: usize, saved: Saved<W::Saved> },
     /// `load` failed, so the root was not walked, or the walk could not read an entry, so it keeps the saved files it did not find.
     WalkFailed { root: usize, error: Error },
     /// The tick interval passed.
@@ -31,8 +31,8 @@ pub enum Event<W: Work> {
 pub(crate) enum Message<W: Work> {
     /// An event handed to the caller as it is.
     Event(Event<W>),
-    /// The walk of a root ended, with what it found from the saved files.
-    Walked { root: usize, walk: Walk<W::Saved> },
+    /// The walk of a root ended, with the saved files to keep and what the walk found.
+    Walked { root: usize, saved: Saved<W::Saved> },
 }
 
 /// Events of a run, received on the calling thread until the walker and every worker end.
@@ -90,8 +90,8 @@ impl<W: Work> Iterator for Events<W> {
 
             // track
             let root = match message {
-                Message::Walked { root, walk } => {
-                    self.runs.entry(root).or_insert_with(RootRun::new).walk = Some(walk);
+                Message::Walked { root, saved } => {
+                    self.runs.entry(root).or_insert_with(RootRun::new).saved = Some(saved);
                     root
                 }
                 Message::Event(event) => {
@@ -110,28 +110,28 @@ impl<W: Work> Iterator for Events<W> {
 
             // finish
             if self.runs.get(&root).is_some_and(RootRun::is_finished)
-                && let Some(RootRun { walk: Some(walk), .. }) = self.runs.remove(&root)
+                && let Some(RootRun { saved: Some(saved), .. }) = self.runs.remove(&root)
             {
-                self.ready.push_back(Event::Finished { root, walk });
+                self.ready.push_back(Event::Finished { root, saved });
             }
         }
     }
 }
 
-/// Progress of one root: what its walk found, once it ended, and how many submitted files came back.
+/// Progress of one root: its saved files once its walk ended, and how many submitted files came back.
 struct RootRun<S> {
-    walk: Option<Walk<S>>,
+    saved: Option<Saved<S>>,
     returned: usize,
 }
 
 impl<S> RootRun<S> {
     /// Creates the progress of a root before any of its events.
     fn new() -> Self {
-        RootRun { walk: None, returned: 0 }
+        RootRun { saved: None, returned: 0 }
     }
 
     /// Tells whether the walk ended and every file it submitted came back.
     fn is_finished(&self) -> bool {
-        self.walk.as_ref().is_some_and(|walk| walk.queued == self.returned)
+        self.saved.as_ref().is_some_and(|saved| saved.queued == self.returned)
     }
 }

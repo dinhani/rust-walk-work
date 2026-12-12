@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use crate::Error;
+use crate::Saved;
 use crate::WalkWork;
 use crate::WalkWorkArgs;
 
@@ -21,8 +22,8 @@ pub trait Work: Sync + Sized {
     /// Folder of a root.
     fn folder(&self, root: &Self::Root) -> PathBuf;
 
-    /// Loads the files an earlier run saved for a root.
-    fn load(&self, root: &Self::Root) -> Result<Vec<SavedFile<Self::Saved>>, Error>;
+    /// Loads the files an earlier run saved for a root into `saved`.
+    fn load(&self, root: &Self::Root, saved: &mut Saved<Self::Saved>) -> Result<(), Error>;
 
     /// Processes one file on a worker thread.
     fn process(&self, task: &Task) -> Result<Self::Output, Error>;
@@ -31,16 +32,6 @@ pub trait Work: Sync + Sized {
     fn walk<'env>(&'env self, roots: &'env [&'env Self::Root], args: &'env WalkWorkArgs) -> WalkWork<'env, Self> {
         WalkWork::new(self, roots, args)
     }
-}
-
-/// File an earlier run saved for a root.
-pub struct SavedFile<S> {
-    /// Path relative to the root folder, with `/` separators.
-    pub relative: String,
-    /// Size of the file in bytes when it was saved.
-    pub size: u64,
-    /// What the earlier run saved for the file.
-    pub data: S,
 }
 
 /// File found by a walk: handed to the workers, or skipped when an earlier run saved it with the same size.

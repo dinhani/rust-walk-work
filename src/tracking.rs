@@ -3,8 +3,8 @@ use std::sync::atomic::Ordering;
 
 use hashbrown::HashMap;
 
+use crate::Saved;
 use crate::SavedFile;
-use crate::Walk;
 use crate::walk::WalkCoverage;
 
 /// Files an earlier run saved for a root, by path relative to the root, marked by the walk when found unchanged or replaced.
@@ -15,8 +15,8 @@ pub(crate) struct Tracking<S> {
 
 impl<S> Tracking<S> {
     /// Creates the tracking of the saved files; with overwrite, every file found counts as replaced.
-    pub fn from_saved(saved: Vec<SavedFile<S>>, overwrite: bool) -> Self {
-        let mut files = HashMap::with_capacity(saved.len());
+    pub fn from_saved(saved: Saved<S>, overwrite: bool) -> Self {
+        let mut files = HashMap::with_capacity(saved.files.len());
         for SavedFile { relative, size, data } in saved {
             files.insert(relative, Tracked { size, data, seen: AtomicBool::new(false), replaced: AtomicBool::new(false) });
         }
@@ -36,8 +36,8 @@ impl<S> Tracking<S> {
         false
     }
 
-    /// Sums up the walk: the missing files are removed when it listed every file and kept otherwise, along with the files seen unchanged.
-    pub fn into_walk(self, queued: usize, coverage: WalkCoverage) -> Walk<S> {
+    /// Sums up the walk into the saved files to keep: the missing files are removed when it listed every file and kept otherwise, along with the files seen unchanged.
+    pub fn into_saved(self, queued: usize, coverage: WalkCoverage) -> Saved<S> {
         // missing
         let missing = self.files.values().filter(|tracked| tracked.is_missing()).count();
         let (removed, kept_missing) = if coverage.partial() { (0, missing) } else { (missing, 0) };
@@ -49,7 +49,7 @@ impl<S> Tracking<S> {
             .filter(|(_, tracked)| tracked.seen.load(Ordering::Relaxed) || (coverage.partial() && tracked.is_missing()))
             .map(|(relative, tracked)| SavedFile { relative, size: tracked.size, data: tracked.data })
             .collect();
-        Walk { queued, removed, kept_missing, kept }
+        Saved { files: kept, queued, removed, kept_missing }
     }
 }
 
