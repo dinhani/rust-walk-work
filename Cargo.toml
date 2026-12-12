@@ -6,9 +6,14 @@ description = "Walks folders in parallel, hands the new files to worker threads 
 license = "MIT"
 
 [dependencies]
+clap = { version = "4", features = ["derive"], optional = true }
 crossbeam-channel = "0.5"
 hashbrown = "0.17"
 ignore = "0.4.34"
 
+[features]
+clap = ["dep:clap"]
+
 [dev-dependencies]
+clap = { version = "4", features = ["derive"] }
 tempfile = "3"

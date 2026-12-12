@@ -108,6 +108,30 @@ thread::scope(|scope| {
 
 `root` is the position of the root in the roots slice. The iterator ends when the walker and every worker end.
 
+## Arguments
+
+With the `clap` feature, `WalkWorkArgs` holds the command-line arguments of a run, to flatten into a `clap` parser:
+
+```toml
+walk-work = { git = "https://github.com/dinhani/rust-walk-work", tag = "v0.1.0", features = ["clap"] }
+```
+
+```rust
+#[derive(Parser)]
+struct Args {
+    #[command(flatten)]
+    run: WalkWorkArgs,
+}
+```
+
+| Argument           | Does                                                                   |
+| ------------------ | ---------------------------------------------------------------------- |
+| `roots`            | Root folders to scan; `includes(folder)` tells whether one is selected |
+| `-j`, `--parallel` | Parallel workers, the CPU count by default; the last one given wins    |
+| `-f`, `--overwrite`| Process files already done                                             |
+| `-n`, `--limit`    | Process at most N files                                                |
+| `-l`, `--log`      | `progress` (totals every few seconds) or `files` (one line per file)   |
+
 ## Tracking
 
 `Tracking<T>` holds the files already known for a root, by relative path, with their size and a value. `mark_found` marks a file as seen when its size is unchanged, or as replaced when it changed. After the walk, `removed` counts the files gone and `into_kept` returns the files to keep. When the walk did not list every file (`WalkCoverage::Partial`, after a failed entry or the limit), the missing files are kept instead of removed.
