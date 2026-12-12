@@ -1,6 +1,6 @@
 # walk-work
 
-Walks folders in parallel, hands the new files to worker threads and returns what happened as events.
+Walks folders in parallel, hands the files that need work to worker threads, and returns what happened as events.
 
 A run has one walker thread, which walks the roots one after the other and submits the files that need work, and worker threads, which process them. The calling thread reads the results as an iterator of events.
 

@@ -2,7 +2,7 @@
 name = "walk-work"
 version = "0.1.0"
 edition = "2024"
-description = "Walks folders in parallel, hands the new files to worker threads and returns what happened as events"
+description = "Walks folders in parallel, hands the files that need work to worker threads, and returns what happened as events"
 license = "MIT"
 
 [dependencies]
