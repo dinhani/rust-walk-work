@@ -101,7 +101,7 @@ covers.walk(&platforms, &args)
 | `checkpoint_every`       | Calls `root_checkpointed` at this interval                                                                |
 | `checkpoint_every_files` | Calls `root_checkpointed` for a root once this many of its files were processed since its last checkpoint |
 | `max_read_queued`        | Holds at most this many files waiting for a reader, the walk lending its I/O threads while full; no limit without it |
-| `max_work_queued`        | Holds at most this many read files waiting for a worker; two per work thread without it                   |
+| `max_work_queued`        | Holds at most this many read files waiting for a worker; four per work thread without it                  |
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 

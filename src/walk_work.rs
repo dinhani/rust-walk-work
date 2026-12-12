@@ -18,7 +18,7 @@ use crate::walk::Walker;
 use crate::walk::resolve_folder;
 use crate::work::Queues;
 
-const WORK_QUEUED_PER_WORKER: usize = 2;
+const WORK_QUEUED_PER_WORKER: usize = 4;
 
 /// Settings of a run, created by `Work::walk`: I/O threads shared by the walk, that lists the files of each selected root and submits the ones that need work, and the readers that read them; worker threads that process them; and the calling thread that hands the records back.
 pub struct WalkWork<'env, W: Work> {
@@ -70,7 +70,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
         WalkWork { max_read_queued: Some(count), ..self }
     }
 
-    /// Holds at most this many read files waiting for a worker: the readers wait while the queue is full. Without it the queue holds two files per work thread.
+    /// Holds at most this many read files waiting for a worker: the readers wait while the queue is full. Without it the queue holds four files per work thread.
     pub fn max_work_queued(self, count: usize) -> Self {
         WalkWork { max_work_queued: Some(count), ..self }
     }
