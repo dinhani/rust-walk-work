@@ -96,7 +96,9 @@ impl<'env, W: Work> WalkWork<'env, W> {
 
             // work
             for _ in 0..self.args.parallel.get() {
-                let (work, tasks, messages) = (self.work, tasks_receiver.clone(), messages_sender.clone());
+                let work = self.work;
+                let tasks = tasks_receiver.clone();
+                let messages = messages_sender.clone();
                 scope.spawn(move || {
                     for Submitted { root, task } in tasks {
                         task.queue.pop();

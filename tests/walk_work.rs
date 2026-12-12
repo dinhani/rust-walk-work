@@ -30,10 +30,6 @@ impl Work for TextFiles {
     type Root = PathBuf;
     type Record = String;
 
-    fn folder(&self, root: &PathBuf) -> PathBuf {
-        root.clone()
-    }
-
     fn load(&self, root: &PathBuf) -> anyhow::Result<Vec<String>> {
         if !root.exists() {
             anyhow::bail!("root missing");
@@ -123,7 +119,8 @@ fn finished_records(work: &TextFiles) -> Vec<String> {
 
 #[test]
 fn processes_taken_files_then_finishes() {
-    let (dir, work) = (create_root(&["a.txt", "b.txt", "c.png"]), TextFiles::default());
+    let dir = create_root(&["a.txt", "b.txt", "c.png"]);
+    let work = TextFiles::default();
     let root = dir.path().to_path_buf();
 
     work.walk(&[&root], &create_args()).extensions(&["txt"]).run();
@@ -133,7 +130,8 @@ fn processes_taken_files_then_finishes() {
 
 #[test]
 fn skips_done_files_with_same_size() {
-    let (dir, work) = (create_root(&["same.txt", "new.txt"]), TextFiles { done: &["same.txt"], ..TextFiles::default() });
+    let dir = create_root(&["same.txt", "new.txt"]);
+    let work = TextFiles { done: &["same.txt"], ..TextFiles::default() };
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).extensions(&["txt"]).run();
 
@@ -144,7 +142,8 @@ fn skips_done_files_with_same_size() {
 
 #[test]
 fn complete_walk_removes_missing_files() {
-    let (dir, work) = (create_root(&["a.txt"]), TextFiles { done: &["a.txt", "gone.txt"], ..TextFiles::default() });
+    let dir = create_root(&["a.txt"]);
+    let work = TextFiles { done: &["a.txt", "gone.txt"], ..TextFiles::default() };
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).extensions(&["txt"]).run();
 
@@ -154,7 +153,8 @@ fn complete_walk_removes_missing_files() {
 
 #[test]
 fn limit_stops_walk_and_keeps_missing_files() {
-    let (dir, work) = (create_root(&["a.txt", "b.txt", "c.txt"]), TextFiles { done: &["gone.txt"], ..TextFiles::default() });
+    let dir = create_root(&["a.txt", "b.txt", "c.txt"]);
+    let work = TextFiles { done: &["gone.txt"], ..TextFiles::default() };
 
     work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { limit: NonZeroUsize::new(1), ..create_args() }).extensions(&["txt"]).run();
 
@@ -164,7 +164,8 @@ fn limit_stops_walk_and_keeps_missing_files() {
 
 #[test]
 fn limit_with_overwrite_keeps_records_not_processed() {
-    let (dir, work) = (create_root(&["a.txt", "b.txt", "c.txt"]), TextFiles { done: &["a.txt", "b.txt", "c.txt"], ..TextFiles::default() });
+    let dir = create_root(&["a.txt", "b.txt", "c.txt"]);
+    let work = TextFiles { done: &["a.txt", "b.txt", "c.txt"], ..TextFiles::default() };
 
     work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { limit: NonZeroUsize::new(1), overwrite: true, ..create_args() }).run();
 
@@ -174,7 +175,8 @@ fn limit_with_overwrite_keeps_records_not_processed() {
 
 #[test]
 fn max_queued_processes_every_file() {
-    let (dir, work) = (create_root(&["a.txt", "b.txt", "c.txt", "d.txt"]), TextFiles::default());
+    let dir = create_root(&["a.txt", "b.txt", "c.txt", "d.txt"]);
+    let work = TextFiles::default();
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).max_queued(1).run();
 
@@ -183,7 +185,8 @@ fn max_queued_processes_every_file() {
 
 #[test]
 fn overwrite_processes_done_files() {
-    let (dir, work) = (create_root(&["a.txt"]), TextFiles { done: &["a.txt"], ..TextFiles::default() });
+    let dir = create_root(&["a.txt"]);
+    let work = TextFiles { done: &["a.txt"], ..TextFiles::default() };
 
     work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { overwrite: true, ..create_args() }).extensions(&["txt"]).run();
 
@@ -193,7 +196,8 @@ fn overwrite_processes_done_files() {
 
 #[test]
 fn folders_walk_only_those_folders() {
-    let (dir, work) = (create_root(&["Manuals/a.txt", "Manuals/sub/b.txt", "other/c.txt", "d.txt"]), TextFiles::default());
+    let dir = create_root(&["Manuals/a.txt", "Manuals/sub/b.txt", "other/c.txt", "d.txt"]);
+    let work = TextFiles::default();
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).folders(&["manuals"]).run();
 
@@ -202,7 +206,8 @@ fn folders_walk_only_those_folders() {
 
 #[test]
 fn accept_takes_only_accepted_names() {
-    let (dir, work) = (create_root(&["a.txt", "a-frame.txt", "b.png"]), TextFiles::default());
+    let dir = create_root(&["a.txt", "a-frame.txt", "b.png"]);
+    let work = TextFiles::default();
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).accept(|name| !name.contains("frame")).run();
 
@@ -211,7 +216,9 @@ fn accept_takes_only_accepted_names() {
 
 #[test]
 fn roots_select_root_folders() {
-    let (first, second, work) = (create_root(&["a.txt"]), create_root(&["b.txt"]), TextFiles::default());
+    let first = create_root(&["a.txt"]);
+    let second = create_root(&["b.txt"]);
+    let work = TextFiles::default();
     let second_root = second.path().to_path_buf();
 
     work.walk(&[&first.path().to_path_buf(), &second_root], &WalkWorkArgs { roots: vec![second_root.clone()], ..create_args() }).run();
@@ -221,7 +228,8 @@ fn roots_select_root_folders() {
 
 #[test]
 fn failed_file_still_finishes_root() {
-    let (dir, work) = (create_root(&["a.txt", "b.txt"]), TextFiles { failing: Some("a.txt"), ..TextFiles::default() });
+    let dir = create_root(&["a.txt", "b.txt"]);
+    let work = TextFiles { failing: Some("a.txt"), ..TextFiles::default() };
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
 
@@ -231,7 +239,8 @@ fn failed_file_still_finishes_root() {
 
 #[test]
 fn panicking_file_fails_and_root_finishes() {
-    let (dir, work) = (create_root(&["a.txt", "b.txt"]), TextFiles { panicking: Some("a.txt"), ..TextFiles::default() });
+    let dir = create_root(&["a.txt", "b.txt"]);
+    let work = TextFiles { panicking: Some("a.txt"), ..TextFiles::default() };
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
 
@@ -241,8 +250,10 @@ fn panicking_file_fails_and_root_finishes() {
 
 #[test]
 fn load_error_fails_walk() {
-    let (dir, work) = (create_root(&["a.txt"]), TextFiles::default());
-    let (missing, root) = (dir.path().join("missing"), dir.path().to_path_buf());
+    let dir = create_root(&["a.txt"]);
+    let work = TextFiles::default();
+    let missing = dir.path().join("missing");
+    let root = dir.path().to_path_buf();
 
     work.walk(&[&missing, &root], &create_args()).extensions(&["txt"]).run();
 
@@ -252,7 +263,8 @@ fn load_error_fails_walk() {
 
 #[test]
 fn empty_root_finishes_unchanged() {
-    let (dir, work) = (create_root(&[]), TextFiles::default());
+    let dir = create_root(&[]);
+    let work = TextFiles::default();
     let root = dir.path().to_path_buf();
 
     work.walk(&[&root], &create_args()).run();
@@ -262,7 +274,8 @@ fn empty_root_finishes_unchanged() {
 
 #[test]
 fn checkpoints_processed_records_each_interval() {
-    let (dir, work) = (create_root(&["a.txt", "b.txt"]), TextFiles { slow: Some("b.txt"), ..TextFiles::default() });
+    let dir = create_root(&["a.txt", "b.txt"]);
+    let work = TextFiles { slow: Some("b.txt"), ..TextFiles::default() };
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).checkpoint_every(Duration::from_millis(10)).run();
 
@@ -271,7 +284,8 @@ fn checkpoints_processed_records_each_interval() {
 
 #[test]
 fn checkpoints_every_file_count() {
-    let (dir, work) = (create_root(&["a.txt", "b.txt", "c.txt"]), TextFiles { slow: Some("c.txt"), ..TextFiles::default() });
+    let dir = create_root(&["a.txt", "b.txt", "c.txt"]);
+    let work = TextFiles { slow: Some("c.txt"), ..TextFiles::default() };
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).checkpoint_every_files(2).run();
 

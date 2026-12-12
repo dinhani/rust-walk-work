@@ -5,7 +5,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
@@ -40,9 +39,9 @@ pub(crate) enum WalkCoverage {
 }
 
 impl WalkCoverage {
-    /// Coverage of a walk from its failed entries and whether it stopped early.
-    fn from_walk(failures: u64, stopped: bool) -> Self {
-        if failures == 0 && !stopped { WalkCoverage::Complete } else { WalkCoverage::Partial }
+    /// Coverage of a walk from whether an entry failed and whether it stopped early.
+    fn from_walk(failed: bool, stopped: bool) -> Self {
+        if !failed && !stopped { WalkCoverage::Complete } else { WalkCoverage::Partial }
     }
 
     /// Tells whether the walk did not list every file.
@@ -86,8 +85,7 @@ impl<W: Work> Walker<'_, W> {
             }
 
             // select
-            let folder = self.work.folder(value);
-            if !self.selection.is_empty() && !self.selection.iter().any(|selected| folder.starts_with(selected)) {
+            if !self.selection.is_empty() && !self.selection.iter().any(|selected| value.as_ref().starts_with(selected)) {
                 continue;
             }
 
@@ -102,19 +100,25 @@ impl<W: Work> Walker<'_, W> {
             };
 
             // walk
-            let (queued, coverage) = self.walk_root(root, value, &folder, &tracking);
-            if self.messages.send(Message::Walked { root, walk: tracking.into_walk(queued, coverage) }).is_err() {
+            let walk = self.walk_root(root, value, tracking);
+            if self.messages.send(Message::Walked { root, walk }).is_err() {
                 return;
             }
         }
     }
 
-    /// Walks one root in parallel, skips the files with a record of the same size, and submits the other files it takes while the limit allows; returns how many it submitted and how much of the root it listed.
-    fn walk_root(&self, root: usize, value: &W::Root, folder: &Path, tracking: &Tracking<W::Record>) -> (usize, WalkCoverage) {
+    /// Walks one root in parallel, skips the files with a record of the same size, and submits the other files it takes while the limit allows; returns the records to keep, how many it removed and how many it submitted.
+    fn walk_root(&self, root: usize, value: &W::Root, tracking: Tracking<W::Record>) -> Walk<W::Record> {
         // walk
-        let (queued, failures, stopped) = (AtomicUsize::new(0), AtomicU64::new(0), AtomicBool::new(false));
+        let folder = value.as_ref();
+        let queued = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let stopped = AtomicBool::new(false);
         WalkBuilder::new(folder).standard_filters(false).hidden(true).threads(self.threads.get()).build_parallel().run(|| {
-            let (queued, failures, stopped) = (&queued, &failures, &stopped);
+            let queued = &queued;
+            let failed = &failed;
+            let stopped = &stopped;
+            let tracking = &tracking;
             let mut task =
                 Task { relative: String::with_capacity(PATH_CAPACITY), path: PathBuf::with_capacity(PATH_CAPACITY), size: 0, modified: SystemTime::UNIX_EPOCH, queue: Arc::clone(&self.queue) };
             Box::new(move |result| {
@@ -122,7 +126,7 @@ impl<W: Work> Walker<'_, W> {
                 let found = match result {
                     Ok(found) => found,
                     Err(error) => {
-                        failures.fetch_add(1, Ordering::Relaxed);
+                        failed.store(true, Ordering::Relaxed);
                         self.work.walk_failed(value, error.into());
                         return WalkState::Continue;
                     }
@@ -147,25 +151,22 @@ impl<W: Work> Walker<'_, W> {
 
                 // read file
                 let read = found.metadata().and_then(|metadata| {
-                    Ok((metadata.len(), metadata.modified().map_err(|error| ignore::Error::WithPath { path: found.path().to_path_buf(), err: Box::new(ignore::Error::Io(error)) })?))
+                    task.size = metadata.len();
+                    task.modified = metadata.modified().map_err(|error| ignore::Error::WithPath { path: found.path().to_path_buf(), err: Box::new(ignore::Error::Io(error)) })?;
+                    Ok(())
                 });
-                let (size, modified) = match read {
-                    Ok(read) => read,
-                    Err(error) => {
-                        failures.fetch_add(1, Ordering::Relaxed);
-                        self.work.walk_failed(value, error.into());
-                        return WalkState::Continue;
-                    }
-                };
+                if let Err(error) = read {
+                    failed.store(true, Ordering::Relaxed);
+                    self.work.walk_failed(value, error.into());
+                    return WalkState::Continue;
+                }
                 task.relative.clear();
                 task.relative.extend(suffix.chars().map(|character| if character == '\\' { '/' } else { character }));
                 task.path.as_mut_os_string().clear();
                 task.path.as_mut_os_string().push(found.path());
-                task.size = size;
-                task.modified = modified;
 
                 // skip done
-                if tracking.mark_unchanged(&task.relative, size) {
+                if tracking.mark_unchanged(&task.relative, task.size) {
                     self.work.skipped(&task);
                     return WalkState::Continue;
                 }
@@ -189,6 +190,6 @@ impl<W: Work> Walker<'_, W> {
         });
 
         // report
-        (queued.into_inner(), WalkCoverage::from_walk(failures.into_inner(), stopped.into_inner()))
+        tracking.into_walk(queued.into_inner(), WalkCoverage::from_walk(failed.into_inner(), stopped.into_inner()))
     }
 }

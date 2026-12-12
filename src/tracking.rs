@@ -18,7 +18,8 @@ impl<R> Tracking<R> {
     pub fn from_records<W: Work<Record = R>>(records: Vec<R>, overwrite: bool) -> Self {
         let mut files = HashMap::with_capacity(records.len());
         for record in records {
-            let (relative, size) = (W::record_path(&record).to_owned(), W::record_size(&record));
+            let relative = W::record_path(&record).to_owned();
+            let size = W::record_size(&record);
             files.insert(relative, Tracked { size, record, seen: AtomicBool::new(false), replaced: AtomicBool::new(false) });
         }
         Tracking { files, overwrite }

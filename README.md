@@ -17,9 +17,8 @@ The work is a `Work` trait implementation. Its records are what a run saves for 
 
 | Item          | Runs on | Does                                                                                     |
 | ------------- | ------- | ---------------------------------------------------------------------------------------- |
-| `type Root`   |         | What a root is, such as a platform                                                       |
+| `type Root`   |         | What a root is, such as a platform, with its folder as `AsRef<Path>`                      |
 | `type Record` |         | What a run saves for one file, such as a metadata row                                    |
-| `folder`      | walker  | Returns the folder of a root                                                             |
 | `load`        | walker  | Returns the records saved before for a root                                              |
 | `record_path` | walker  | Returns the path of the file of a record, relative to the root                           |
 | `record_size` | walker  | Returns the size of the file of a record when it was saved                               |
@@ -40,10 +39,6 @@ struct CoverRendering {
 impl Work for CoverRendering {
     type Root = Platform;
     type Record = Cover;
-
-    fn folder(&self, platform: &Platform) -> PathBuf {
-        platform.folder()
-    }
 
     fn load(&self, platform: &Platform) -> anyhow::Result<Vec<Cover>> {
         platform.load_covers()

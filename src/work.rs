@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -10,13 +11,10 @@ use crate::WalkWorkArgs;
 
 /// Work done on the files of some roots: the records an earlier run saved for each root, how to process one file, and what to do as the walk goes.
 pub trait Work: Sync + Sized {
-    /// Root to walk, such as a platform.
-    type Root: Sync;
+    /// Root to walk, such as a platform, with the path of its folder.
+    type Root: Sync + AsRef<Path>;
     /// What a run saves for one file: loaded for the files done before, and returned by `process`.
     type Record: Send + Sync;
-
-    /// Folder of a root.
-    fn folder(&self, root: &Self::Root) -> PathBuf;
 
     /// Loads the records an earlier run saved for a root.
     fn load(&self, root: &Self::Root) -> anyhow::Result<Vec<Self::Record>>;
