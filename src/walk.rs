@@ -14,10 +14,9 @@ use crossbeam_channel::Sender;
 use ignore::WalkBuilder;
 use ignore::WalkState;
 
-use crate::Event;
 use crate::Task;
 use crate::Work;
-use crate::events::Message;
+use crate::runs::Message;
 use crate::tracking::Tracking;
 use crate::work::Queue;
 use crate::work::error_from_panic;
@@ -78,7 +77,7 @@ pub(crate) struct Walker<'env, W: Work> {
 }
 
 impl<W: Work> Walker<'_, W> {
-    /// Walks each selected root until the limit runs out or nobody listens, sending its walk or `WalkFailed` for each one.
+    /// Walks each selected root until the limit runs out or nobody listens, sending its walk, or calling `walk_failed` when its records could not be loaded.
     pub fn walk_roots(&self) {
         for (root, value) in self.roots.iter().enumerate() {
             // stop
@@ -97,23 +96,21 @@ impl<W: Work> Walker<'_, W> {
             let tracking = match loaded {
                 Ok(records) => Tracking::from_records::<W>(records, self.overwrite),
                 Err(error) => {
-                    if self.messages.send(Message::Event(Event::WalkFailed { root, error })).is_err() {
-                        return;
-                    }
+                    self.work.walk_failed(value, error);
                     continue;
                 }
             };
 
             // walk
-            let (queued, coverage) = self.walk_root(root, &folder, &tracking);
+            let (queued, coverage) = self.walk_root(root, value, &folder, &tracking);
             if self.messages.send(Message::Walked { root, walk: tracking.into_walk(queued, coverage) }).is_err() {
                 return;
             }
         }
     }
 
-    /// Walks one root in parallel, skips the saved files with the same size, and submits the other files it takes while the limit allows; returns how many it submitted and how much of the root it listed.
-    fn walk_root(&self, root: usize, folder: &Path, tracking: &Tracking<W::Record>) -> (usize, WalkCoverage) {
+    /// Walks one root in parallel, skips the files with a record of the same size, and submits the other files it takes while the limit allows; returns how many it submitted and how much of the root it listed.
+    fn walk_root(&self, root: usize, value: &W::Root, folder: &Path, tracking: &Tracking<W::Record>) -> (usize, WalkCoverage) {
         // walk
         let (queued, failures, stopped) = (AtomicUsize::new(0), AtomicU64::new(0), AtomicBool::new(false));
         WalkBuilder::new(folder).standard_filters(false).hidden(true).threads(self.threads.get()).build_parallel().run(|| {
@@ -126,7 +123,8 @@ impl<W: Work> Walker<'_, W> {
                     Ok(found) => found,
                     Err(error) => {
                         failures.fetch_add(1, Ordering::Relaxed);
-                        return if self.messages.send(Message::Event(Event::WalkFailed { root, error: error.into() })).is_ok() { WalkState::Continue } else { WalkState::Quit };
+                        self.work.walk_failed(value, error.into());
+                        return WalkState::Continue;
                     }
                 };
                 let directory = found.file_type().is_some_and(|kind| kind.is_dir());
@@ -155,7 +153,8 @@ impl<W: Work> Walker<'_, W> {
                     Ok(read) => read,
                     Err(error) => {
                         failures.fetch_add(1, Ordering::Relaxed);
-                        return if self.messages.send(Message::Event(Event::WalkFailed { root, error: error.into() })).is_ok() { WalkState::Continue } else { WalkState::Quit };
+                        self.work.walk_failed(value, error.into());
+                        return WalkState::Continue;
                     }
                 };
                 task.relative.clear();
@@ -165,9 +164,10 @@ impl<W: Work> Walker<'_, W> {
                 task.size = size;
                 task.modified = modified;
 
-                // skip saved
+                // skip done
                 if tracking.mark_found(&task.relative, size) {
-                    return if self.messages.send(Message::Event(Event::Skipped { root, task: task.clone() })).is_ok() { WalkState::Continue } else { WalkState::Quit };
+                    self.work.skipped(&task);
+                    return WalkState::Continue;
                 }
 
                 // submit

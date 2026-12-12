@@ -1,0 +1,111 @@
+use std::time::Duration;
+use std::time::Instant;
+
+use crossbeam_channel::Receiver;
+use crossbeam_channel::RecvTimeoutError;
+use hashbrown::HashMap;
+
+use crate::Work;
+use crate::walk::Walk;
+
+/// What the walker and the workers send to the calling thread.
+pub(crate) enum Message<W: Work> {
+    /// A worker processed a file into its record.
+    Processed { root: usize, record: W::Record },
+    /// A worker failed to process a file.
+    Failed { root: usize },
+    /// The walk of a root ended, with what it found.
+    Walked { root: usize, walk: Walk<W::Record> },
+}
+
+/// Roots being walked, on the calling thread: the records processed for each one, handed back at each checkpoint and once the root ends.
+pub(crate) struct Runs<'env, W: Work> {
+    work: &'env W,
+    roots: &'env [&'env W::Root],
+    runs: HashMap<usize, RootRun<W::Record>>,
+}
+
+impl<'env, W: Work> Runs<'env, W> {
+    /// Creates the runs of the roots before any message.
+    pub fn new(work: &'env W, roots: &'env [&'env W::Root]) -> Self {
+        Runs { work, roots, runs: HashMap::new() }
+    }
+
+    /// Receives the messages until the walker and every worker end, calling `checkpoint` every interval and `finished` once a root ends.
+    pub fn collect(mut self, messages: &Receiver<Message<W>>, checkpoint_every: Option<Duration>) {
+        let mut checkpointed = Instant::now();
+        loop {
+            // checkpoint
+            if let Some(every) = checkpoint_every
+                && checkpointed.elapsed() >= every
+            {
+                checkpointed = Instant::now();
+                for (root, run) in &mut self.runs {
+                    if run.checkpointed < run.added.len() {
+                        self.work.checkpoint(self.roots[*root], &run.added[run.checkpointed..]);
+                        run.checkpointed = run.added.len();
+                    }
+                }
+            }
+
+            // receive
+            let received = match checkpoint_every {
+                Some(every) => messages.recv_timeout(every.saturating_sub(checkpointed.elapsed())),
+                None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            let message = match received {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+
+            // track
+            let root = match message {
+                Message::Processed { root, record } => {
+                    let run = self.runs.entry(root).or_insert_with(RootRun::new);
+                    run.added.push(record);
+                    run.returned += 1;
+                    root
+                }
+                Message::Failed { root } => {
+                    self.runs.entry(root).or_insert_with(RootRun::new).returned += 1;
+                    root
+                }
+                Message::Walked { root, walk } => {
+                    self.runs.entry(root).or_insert_with(RootRun::new).walk = Some(walk);
+                    root
+                }
+            };
+
+            // finish
+            if self.runs.get(&root).is_some_and(RootRun::is_finished)
+                && let Some(RootRun { walk: Some(walk), added, .. }) = self.runs.remove(&root)
+            {
+                let changed = walk.queued > 0 || walk.removed > 0;
+                let mut records = walk.kept;
+                records.extend(added);
+                self.work.finished(self.roots[root], records, changed);
+            }
+        }
+    }
+}
+
+/// Progress of one root: what its walk found once it ended, the records processed, how many of them `checkpoint` already got, and how many submitted files came back.
+struct RootRun<R> {
+    walk: Option<Walk<R>>,
+    added: Vec<R>,
+    checkpointed: usize,
+    returned: usize,
+}
+
+impl<R> RootRun<R> {
+    /// Creates the progress of a root before any of its messages.
+    fn new() -> Self {
+        RootRun { walk: None, added: Vec::new(), checkpointed: 0, returned: 0 }
+    }
+
+    /// Tells whether the walk ended and every file it submitted came back.
+    fn is_finished(&self) -> bool {
+        self.walk.as_ref().is_some_and(|walk| walk.queued == self.returned)
+    }
+}
