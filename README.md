@@ -97,7 +97,7 @@ covers.walk(&platforms, &args)
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 
-`Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, and `is_alone()`, which tells whether no other file is waiting for a worker or being processed.
+`Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, and `queued()`, the number of files waiting for a worker, not counting the ones being processed.
 
 `roots` in the arguments match the root folders resolved and case ignored, so a relative path or a different case selects the same roots.
 

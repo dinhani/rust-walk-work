@@ -59,35 +59,35 @@ pub struct Task {
     pub size: u64,
     /// Last modified time of the file.
     pub modified: SystemTime,
-    pub(crate) pending: Arc<Pending>,
+    pub(crate) queue: Arc<Queue>,
 }
 
 impl Task {
-    /// Tells whether no other file is waiting for a worker or being processed.
-    pub fn is_alone(&self) -> bool {
-        self.pending.is_alone()
+    /// Number of files waiting for a worker, not counting the ones being processed.
+    pub fn queued(&self) -> usize {
+        self.queue.len()
     }
 }
 
-/// Files submitted to the workers and not processed yet: waiting for a worker or being processed.
+/// Files submitted to the workers and not yet taken by one.
 #[derive(Default)]
-pub(crate) struct Pending {
+pub(crate) struct Queue {
     files: AtomicUsize,
 }
 
-impl Pending {
+impl Queue {
     /// Counts a file submitted to the workers.
-    pub fn add(&self) {
+    pub fn push(&self) {
         self.files.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Counts a file processed, or a submission that failed.
-    pub fn remove(&self) {
+    /// Counts a file taken by a worker, or a submission that failed.
+    pub fn pop(&self) {
         self.files.fetch_sub(1, Ordering::Relaxed);
     }
 
-    /// Tells whether at most one file is pending: the one being processed.
-    pub fn is_alone(&self) -> bool {
-        self.files.load(Ordering::Relaxed) <= 1
+    /// Number of files waiting for a worker.
+    pub fn len(&self) -> usize {
+        self.files.load(Ordering::Relaxed)
     }
 }

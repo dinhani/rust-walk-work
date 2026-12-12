@@ -14,7 +14,7 @@ use crate::runs::Runs;
 use crate::walk::Submitted;
 use crate::walk::Walker;
 use crate::walk::resolve_folder;
-use crate::work::Pending;
+use crate::work::Queue;
 
 /// Settings of a run, created by `Work::walk`: walk threads that list the files of each selected root and submit the ones that need work, worker threads that process them, and the calling thread that hands the records back.
 pub struct WalkWork<'env, W: Work> {
@@ -88,7 +88,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 overwrite: self.args.overwrite,
                 remaining: AtomicUsize::new(self.args.limit.map_or(usize::MAX, NonZeroUsize::get)),
                 closed: AtomicBool::new(false),
-                pending: Arc::new(Pending::default()),
+                queue: Arc::new(Queue::default()),
                 tasks: tasks_sender,
                 messages: messages_sender.clone(),
             };
@@ -101,8 +101,8 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 let messages = messages_sender.clone();
                 scope.spawn(move || {
                     for Submitted { root, task } in tasks {
+                        task.queue.pop();
                         let processed = work.process(&task);
-                        task.pending.remove();
                         let message = match processed {
                             Ok(record) => Message::Processed { root, record },
                             Err(error) => {

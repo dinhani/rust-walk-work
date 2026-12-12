@@ -18,7 +18,7 @@ struct TextFiles {
     failing: Option<&'static str>,
     slow: Option<&'static str>,
     processed: boxcar::Vec<String>,
-    alone: boxcar::Vec<String>,
+    queued: boxcar::Vec<usize>,
     skipped: boxcar::Vec<String>,
     failed: boxcar::Vec<String>,
     walk_failed: boxcar::Vec<PathBuf>,
@@ -53,9 +53,7 @@ impl Work for TextFiles {
             anyhow::bail!("failing file");
         }
         self.processed.push(task.relative.clone());
-        if task.is_alone() {
-            self.alone.push(task.relative.clone());
-        }
+        self.queued.push(task.queued());
         Ok(task.relative.clone())
     }
 
@@ -238,13 +236,13 @@ fn roots_match_case_and_resolved_folders() {
 }
 
 #[test]
-fn only_file_is_alone() {
+fn processing_file_is_not_queued() {
     let dir = create_root(&["a.txt"]);
     let work = TextFiles::default();
 
     work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { threads_walk: NonZeroUsize::MIN, ..create_args() }).run();
 
-    assert_eq!(sorted(work.alone.iter().map(|(_, path)| path)), ["a.txt"]);
+    assert_eq!(work.queued.into_iter().collect::<Vec<_>>(), [0]);
 }
 
 #[test]

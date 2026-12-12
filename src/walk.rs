@@ -15,7 +15,7 @@ use crate::Task;
 use crate::Work;
 use crate::runs::Message;
 use crate::tracking::Tracking;
-use crate::work::Pending;
+use crate::work::Queue;
 
 const PATH_CAPACITY: usize = 512;
 
@@ -67,7 +67,7 @@ pub(crate) struct Walker<'env, W: Work> {
     pub overwrite: bool,
     pub remaining: AtomicUsize,
     pub closed: AtomicBool,
-    pub pending: Arc<Pending>,
+    pub queue: Arc<Queue>,
     pub tasks: Sender<Submitted>,
     pub messages: Sender<Message<W>>,
 }
@@ -116,7 +116,7 @@ impl<W: Work> Walker<'_, W> {
             let stopped = &stopped;
             let tracking = &tracking;
             let mut task =
-                Task { relative: String::with_capacity(PATH_CAPACITY), path: PathBuf::with_capacity(PATH_CAPACITY), size: 0, modified: SystemTime::UNIX_EPOCH, pending: Arc::clone(&self.pending) };
+                Task { relative: String::with_capacity(PATH_CAPACITY), path: PathBuf::with_capacity(PATH_CAPACITY), size: 0, modified: SystemTime::UNIX_EPOCH, queue: Arc::clone(&self.queue) };
             Box::new(move |result| {
                 // filter files
                 let found = match result {
@@ -172,9 +172,9 @@ impl<W: Work> Walker<'_, W> {
                     stopped.store(true, Ordering::Relaxed);
                     return WalkState::Quit;
                 }
-                self.pending.add();
+                self.queue.push();
                 if self.tasks.send(Submitted { root, task: task.clone() }).is_err() {
-                    self.pending.remove();
+                    self.queue.pop();
                     self.closed.store(true, Ordering::Relaxed);
                     stopped.store(true, Ordering::Relaxed);
                     return WalkState::Quit;
