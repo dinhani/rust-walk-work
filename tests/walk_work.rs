@@ -11,14 +11,14 @@ use walk_work::Work;
 
 const WORKERS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
-/// Work over the files of a test root with some files done before, failing, panicking or slow on one, that records what the run called.
+/// Work over the files of a test root with some files done before, failing or slow on one, that records what the run called.
 #[derive(Default)]
 struct TextFiles {
     done: &'static [&'static str],
     failing: Option<&'static str>,
-    panicking: Option<&'static str>,
     slow: Option<&'static str>,
     processed: boxcar::Vec<String>,
+    alone: boxcar::Vec<String>,
     skipped: boxcar::Vec<String>,
     failed: boxcar::Vec<String>,
     walk_failed: boxcar::Vec<PathBuf>,
@@ -52,10 +52,10 @@ impl Work for TextFiles {
         if self.failing == Some(task.relative.as_str()) {
             anyhow::bail!("failing file");
         }
-        if self.panicking == Some(task.relative.as_str()) {
-            panic!("panicking file");
-        }
         self.processed.push(task.relative.clone());
+        if task.is_alone() {
+            self.alone.push(task.relative.clone());
+        }
         Ok(task.relative.clone())
     }
 
@@ -227,20 +227,30 @@ fn roots_select_root_folders() {
 }
 
 #[test]
-fn failed_file_still_finishes_root() {
-    let dir = create_root(&["a.txt", "b.txt"]);
-    let work = TextFiles { failing: Some("a.txt"), ..TextFiles::default() };
+fn roots_match_case_and_resolved_folders() {
+    let dir = create_root(&["a.txt"]);
+    let work = TextFiles::default();
+    let root = dir.path().to_path_buf();
 
-    work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
+    work.walk(&[&root], &WalkWorkArgs { roots: vec![PathBuf::from(root.to_string_lossy().to_uppercase()).join(".")], ..create_args() }).run();
 
-    assert_eq!(sorted(work.failed.iter().map(|(_, path)| path)), ["a.txt"]);
-    assert_eq!(finished_records(&work), ["b.txt"]);
+    assert_eq!(finished_records(&work), ["a.txt"]);
 }
 
 #[test]
-fn panicking_file_fails_and_root_finishes() {
+fn only_file_is_alone() {
+    let dir = create_root(&["a.txt"]);
+    let work = TextFiles::default();
+
+    work.walk(&[&dir.path().to_path_buf()], &create_args()).walk_threads(1).run();
+
+    assert_eq!(sorted(work.alone.iter().map(|(_, path)| path)), ["a.txt"]);
+}
+
+#[test]
+fn failed_file_still_finishes_root() {
     let dir = create_root(&["a.txt", "b.txt"]);
-    let work = TextFiles { panicking: Some("a.txt"), ..TextFiles::default() };
+    let work = TextFiles { failing: Some("a.txt"), ..TextFiles::default() };
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
 

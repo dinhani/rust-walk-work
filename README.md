@@ -2,7 +2,7 @@
 
 Walks folders in parallel, hands the files that need work to worker threads, and calls the work back with what happened.
 
-A run has one walker thread, which walks the roots one after the other, and worker threads, which process the files. For each root, the walker skips the files with a loaded record of the same size and submits the rest. The calling thread collects the records each root gets and hands them back.
+A run walks the roots one after the other, each with several walk threads, and has worker threads, which process the files. For each root, the walk skips the files with a loaded record of the same size and submits the rest. A run reads the disk with the walk threads and the workers at the same time. The calling thread collects the records each root gets and hands them back.
 
 ## Install
 
@@ -17,15 +17,15 @@ The work is a `Work` trait implementation. Its records are what a run saves for 
 
 | Item          | Runs on | Does                                                                                     |
 | ------------- | ------- | ---------------------------------------------------------------------------------------- |
-| `type Root`   |         | What a root is, such as a platform, with its folder as `AsRef<Path>`                      |
+| `type Root`   |         | What a root is, such as a platform, with its folder as `AsRef<Path>`                     |
 | `type Record` |         | What a run saves for one file, such as a metadata row                                    |
-| `load`        | walker  | Returns the records saved before for a root                                              |
-| `record_path` | walker  | Returns the path of the file of a record, relative to the root                           |
-| `record_size` | walker  | Returns the size of the file of a record when it was saved                               |
+| `load`        | walk    | Returns the records saved before for a root                                              |
+| `record_path` | walk    | Returns the path of the file of a record, relative to the root                           |
+| `record_size` | walk    | Returns the size of the file of a record when it was saved                               |
 | `process`     | workers | Processes one file into its record                                                       |
-| `skipped`     | walker  | Gets a file with a record of the same size; optional                                     |
-| `file_failed` | workers | Gets a file that failed to process or panicked, with the error                           |
-| `walk_failed` | walker  | Gets a root whose `load` failed, so it is not walked, or whose entry could not be read   |
+| `skipped`     | walk    | Gets a file with a record of the same size; optional                                     |
+| `file_failed` | workers | Gets a file that failed to process, with the error                                       |
+| `walk_failed` | walk    | Gets a root whose `load` failed, so it is not walked, or whose entry could not be read   |
 | `checkpoint`  | caller  | Gets the records processed since the last call, every `checkpoint_every`; optional       |
 | `finished`    | caller  | Gets the records of a root once its walk ended and every file came back                  |
 
@@ -94,10 +94,15 @@ covers.walk(&platforms, &args)
 | `checkpoint_every`       | Calls `checkpoint` at this interval                                                                |
 | `checkpoint_every_files` | Calls `checkpoint` for a root once this many of its files were processed since its last checkpoint |
 | `max_queued`             | Holds at most this many files waiting for a worker; no limit without it                            |
+| `walk_threads`           | Lists the files of a root with this many threads; as many as the workers without it                |
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 
-`Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, and `queue_is_empty()`, which tells whether other files wait for a worker.
+`Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, and `is_alone()`, which tells whether no other file is waiting for a worker or being processed.
+
+`roots` in the arguments match the root folders resolved and case ignored, so a relative path or a different case selects the same roots.
+
+The library does not catch panics: a panic in a `Work` method ends the run.
 
 `finished` gets:
 

@@ -1,6 +1,3 @@
-use std::num::NonZeroUsize;
-use std::panic;
-use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,8 +14,7 @@ use crate::Task;
 use crate::Work;
 use crate::runs::Message;
 use crate::tracking::Tracking;
-use crate::work::Queue;
-use crate::work::error_from_panic;
+use crate::work::Pending;
 
 const PATH_CAPACITY: usize = 512;
 
@@ -58,7 +54,7 @@ pub(crate) struct Submitted {
     pub task: Task,
 }
 
-/// Thread that walks the roots one after the other and submits the files that need work to the workers.
+/// Walk of the roots one after the other, each on several threads, that submits the files that need work to the workers.
 pub(crate) struct Walker<'env, W: Work> {
     pub work: &'env W,
     pub roots: &'env [&'env W::Root],
@@ -66,11 +62,11 @@ pub(crate) struct Walker<'env, W: Work> {
     pub folders: &'static [&'static str],
     pub extensions: &'static [&'static str],
     pub accept: fn(&str) -> bool,
-    pub threads: NonZeroUsize,
+    pub threads: usize,
     pub overwrite: bool,
     pub remaining: AtomicUsize,
     pub closed: AtomicBool,
-    pub queue: Arc<Queue>,
+    pub pending: Arc<Pending>,
     pub tasks: Sender<Submitted>,
     pub messages: Sender<Message<W>>,
 }
@@ -85,13 +81,12 @@ impl<W: Work> Walker<'_, W> {
             }
 
             // select
-            if !self.selection.is_empty() && !self.selection.iter().any(|selected| value.as_ref().starts_with(selected)) {
+            if !self.selection.is_empty() && !self.selection.iter().any(|selected| resolve_folder(value.as_ref()).starts_with(selected)) {
                 continue;
             }
 
             // load
-            let loaded = panic::catch_unwind(AssertUnwindSafe(|| self.work.load(value))).unwrap_or_else(|payload| Err(error_from_panic(payload)));
-            let tracking = match loaded {
+            let tracking = match self.work.load(value) {
                 Ok(records) => Tracking::from_records::<W>(records, self.overwrite),
                 Err(error) => {
                     self.work.walk_failed(value, error);
@@ -114,13 +109,13 @@ impl<W: Work> Walker<'_, W> {
         let queued = AtomicUsize::new(0);
         let failed = AtomicBool::new(false);
         let stopped = AtomicBool::new(false);
-        WalkBuilder::new(folder).standard_filters(false).hidden(true).threads(self.threads.get()).build_parallel().run(|| {
+        WalkBuilder::new(folder).standard_filters(false).hidden(true).threads(self.threads).build_parallel().run(|| {
             let queued = &queued;
             let failed = &failed;
             let stopped = &stopped;
             let tracking = &tracking;
             let mut task =
-                Task { relative: String::with_capacity(PATH_CAPACITY), path: PathBuf::with_capacity(PATH_CAPACITY), size: 0, modified: SystemTime::UNIX_EPOCH, queue: Arc::clone(&self.queue) };
+                Task { relative: String::with_capacity(PATH_CAPACITY), path: PathBuf::with_capacity(PATH_CAPACITY), size: 0, modified: SystemTime::UNIX_EPOCH, pending: Arc::clone(&self.pending) };
             Box::new(move |result| {
                 // filter files
                 let found = match result {
@@ -176,9 +171,9 @@ impl<W: Work> Walker<'_, W> {
                     stopped.store(true, Ordering::Relaxed);
                     return WalkState::Quit;
                 }
-                self.queue.push();
+                self.pending.add();
                 if self.tasks.send(Submitted { root, task: task.clone() }).is_err() {
-                    self.queue.pop();
+                    self.pending.remove();
                     self.closed.store(true, Ordering::Relaxed);
                     stopped.store(true, Ordering::Relaxed);
                     return WalkState::Quit;
@@ -192,4 +187,10 @@ impl<W: Work> Walker<'_, W> {
         // report
         tracking.into_walk(queued.into_inner(), WalkCoverage::from_walk(failed.into_inner(), stopped.into_inner()))
     }
+}
+
+/// Folder resolved for comparing root folders: absolute, with links followed when it exists, and in lowercase.
+pub(crate) fn resolve_folder(folder: &Path) -> PathBuf {
+    let resolved = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    PathBuf::from(resolved.to_string_lossy().to_lowercase())
 }

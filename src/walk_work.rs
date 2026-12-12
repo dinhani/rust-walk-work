@@ -1,6 +1,5 @@
 use std::num::NonZeroUsize;
-use std::panic;
-use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
@@ -14,10 +13,10 @@ use crate::runs::Message;
 use crate::runs::Runs;
 use crate::walk::Submitted;
 use crate::walk::Walker;
-use crate::work::Queue;
-use crate::work::error_from_panic;
+use crate::walk::resolve_folder;
+use crate::work::Pending;
 
-/// Settings of a run, created by `Work::walk`: one walker thread that submits the files of each selected root that need work, worker threads that process them, and the calling thread that hands the records back.
+/// Settings of a run, created by `Work::walk`: walk threads that list the files of each selected root and submit the ones that need work, worker threads that process them, and the calling thread that hands the records back.
 pub struct WalkWork<'env, W: Work> {
     work: &'env W,
     roots: &'env [&'env W::Root],
@@ -28,12 +27,13 @@ pub struct WalkWork<'env, W: Work> {
     checkpoint_every: Option<Duration>,
     checkpoint_files: Option<usize>,
     max_queued: Option<usize>,
+    walk_threads: Option<usize>,
 }
 
 impl<'env, W: Work> WalkWork<'env, W> {
     /// Creates a run of the work over the roots with the arguments, walking every folder and taking every file.
     pub(crate) fn new(work: &'env W, roots: &'env [&'env W::Root], args: &'env WalkWorkArgs) -> Self {
-        WalkWork { work, roots, args, folders: &[], extensions: &[], accept: |_| true, checkpoint_every: None, checkpoint_files: None, max_queued: None }
+        WalkWork { work, roots, args, folders: &[], extensions: &[], accept: |_| true, checkpoint_every: None, checkpoint_files: None, max_queued: None, walk_threads: None }
     }
 
     /// Walks only the subfolders of each root with these names, case ignored, and everything inside them.
@@ -66,8 +66,14 @@ impl<'env, W: Work> WalkWork<'env, W> {
         WalkWork { max_queued: Some(count), ..self }
     }
 
-    /// Runs the walker and the workers on their own threads and hands the records back on the calling thread, until every root ends.
+    /// Lists the files of a root with this many threads. Without it the walk uses as many threads as the workers.
+    pub fn walk_threads(self, count: usize) -> Self {
+        WalkWork { walk_threads: Some(count), ..self }
+    }
+
+    /// Runs the walk and the workers on their own threads and hands the records back on the calling thread, until every root ends.
     pub fn run(self) {
+        let selection: Vec<PathBuf> = self.args.roots.iter().map(|root| resolve_folder(root)).collect();
         thread::scope(|scope| {
             // channels
             let (tasks_sender, tasks_receiver) = match self.max_queued {
@@ -80,15 +86,15 @@ impl<'env, W: Work> WalkWork<'env, W> {
             let walker = Walker {
                 work: self.work,
                 roots: self.roots,
-                selection: &self.args.roots,
+                selection: &selection,
                 folders: self.folders,
                 extensions: self.extensions,
                 accept: self.accept,
-                threads: self.args.parallel,
+                threads: self.walk_threads.unwrap_or(self.args.parallel.get()),
                 overwrite: self.args.overwrite,
                 remaining: AtomicUsize::new(self.args.limit.map_or(usize::MAX, NonZeroUsize::get)),
                 closed: AtomicBool::new(false),
-                queue: Arc::new(Queue::default()),
+                pending: Arc::new(Pending::default()),
                 tasks: tasks_sender,
                 messages: messages_sender.clone(),
             };
@@ -101,8 +107,8 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 let messages = messages_sender.clone();
                 scope.spawn(move || {
                     for Submitted { root, task } in tasks {
-                        task.queue.pop();
-                        let processed = panic::catch_unwind(AssertUnwindSafe(|| work.process(&task))).unwrap_or_else(|payload| Err(error_from_panic(payload)));
+                        let processed = work.process(&task);
+                        task.pending.remove();
                         let message = match processed {
                             Ok(record) => Message::Processed { root, record },
                             Err(error) => {

@@ -9,6 +9,7 @@ license = "MIT"
 anyhow = "1"
 clap = { version = "4", features = ["derive"], optional = true }
 crossbeam-channel = "0.5"
+dunce = "1"
 hashbrown = "0.17"
 ignore = "0.4.34"
 

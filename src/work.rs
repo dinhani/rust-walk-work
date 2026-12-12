@@ -1,4 +1,3 @@
-use std::any::Any;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -28,13 +27,13 @@ pub trait Work: Sync + Sized {
     /// Processes one file on a worker thread into its record.
     fn process(&self, task: &Task) -> anyhow::Result<Self::Record>;
 
-    /// Called on the walker thread for a file with a record of the same size; does nothing by default.
+    /// Called on a walk thread for a file with a record of the same size; does nothing by default.
     fn skipped(&self, _task: &Task) {}
 
-    /// Called on a worker thread when a file failed to process or panicked.
+    /// Called on a worker thread when a file failed to process.
     fn file_failed(&self, task: &Task, error: anyhow::Error);
 
-    /// Called on the walker thread when `load` failed, so the root is not walked, or an entry could not be read, so the records of the files not found are kept.
+    /// Called on a walk thread when `load` failed, so the root is not walked, or an entry could not be read, so the records of the files not found are kept.
     fn walk_failed(&self, root: &Self::Root, error: anyhow::Error);
 
     /// Called on the calling thread every `checkpoint_every` interval with the records of a root processed since the last call; does nothing by default.
@@ -60,44 +59,35 @@ pub struct Task {
     pub size: u64,
     /// Last modified time of the file.
     pub modified: SystemTime,
-    pub(crate) queue: Arc<Queue>,
+    pub(crate) pending: Arc<Pending>,
 }
 
 impl Task {
-    /// Tells whether no other file waits for a worker.
-    pub fn queue_is_empty(&self) -> bool {
-        self.queue.is_empty()
+    /// Tells whether no other file is waiting for a worker or being processed.
+    pub fn is_alone(&self) -> bool {
+        self.pending.is_alone()
     }
 }
 
-/// Files submitted to the workers and not yet taken by one.
+/// Files submitted to the workers and not processed yet: waiting for a worker or being processed.
 #[derive(Default)]
-pub(crate) struct Queue {
-    waiting: AtomicUsize,
+pub(crate) struct Pending {
+    files: AtomicUsize,
 }
 
-impl Queue {
+impl Pending {
     /// Counts a file submitted to the workers.
-    pub fn push(&self) {
-        self.waiting.fetch_add(1, Ordering::Relaxed);
+    pub fn add(&self) {
+        self.files.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Counts a file taken by a worker, or a submission that failed.
-    pub fn pop(&self) {
-        self.waiting.fetch_sub(1, Ordering::Relaxed);
+    /// Counts a file processed, or a submission that failed.
+    pub fn remove(&self) {
+        self.files.fetch_sub(1, Ordering::Relaxed);
     }
 
-    /// Tells whether no file waits for a worker.
-    pub fn is_empty(&self) -> bool {
-        self.waiting.load(Ordering::Relaxed) == 0
+    /// Tells whether at most one file is pending: the one being processed.
+    pub fn is_alone(&self) -> bool {
+        self.files.load(Ordering::Relaxed) <= 1
     }
-}
-
-/// Turns the payload of a panic into an error with its message.
-pub(crate) fn error_from_panic(payload: Box<dyn Any + Send>) -> anyhow::Error {
-    let message = match payload.downcast::<String>() {
-        Ok(message) => *message,
-        Err(payload) => payload.downcast_ref::<&str>().map_or("unknown cause", |message| message).to_owned(),
-    };
-    anyhow::anyhow!("panicked: {message}")
 }
