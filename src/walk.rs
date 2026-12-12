@@ -1,5 +1,7 @@
 use std::ffi::OsStr;
 use std::num::NonZeroUsize;
+use std::panic;
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,10 +17,13 @@ use ignore::WalkBuilder;
 use ignore::WalkState;
 
 use crate::Event;
+use crate::SavedFile;
 use crate::Task;
 use crate::Work;
+use crate::events::Message;
 use crate::tracking::Tracking;
 use crate::work::Queue;
+use crate::work::error_from_panic;
 
 const PATH_CAPACITY: usize = 512;
 
@@ -41,6 +46,28 @@ impl Folders {
     }
 }
 
+/// Files of a root that a walk takes.
+#[derive(Clone, Copy)]
+pub enum Files {
+    /// Every file.
+    All,
+    /// Only the files with one of these extensions, case ignored.
+    Extensions(&'static [&'static str]),
+    /// Only the files whose name the function accepts.
+    Matching(fn(&OsStr) -> bool),
+}
+
+impl Files {
+    /// Tells whether a walk takes a file by its name.
+    fn includes(self, file_name: &OsStr) -> bool {
+        match self {
+            Files::All => true,
+            Files::Extensions(extensions) => Path::new(file_name).extension().is_some_and(|extension| extensions.iter().any(|wanted| extension.eq_ignore_ascii_case(wanted))),
+            Files::Matching(accepts) => accepts(file_name),
+        }
+    }
+}
+
 /// What the walk of a root found, from the files an earlier run saved.
 pub struct Walk<S> {
     /// Files submitted to the workers.
@@ -49,8 +76,8 @@ pub struct Walk<S> {
     pub removed: usize,
     /// Saved files the walk did not find, kept because it did not list every file.
     pub kept_missing: usize,
-    /// Saved files to keep, with their path relative to the root, size and saved data.
-    pub kept: Vec<(String, u64, S)>,
+    /// Saved files to keep.
+    pub kept: Vec<SavedFile<S>>,
 }
 
 /// How much of a root a walk listed.
@@ -74,11 +101,6 @@ impl WalkCoverage {
     }
 }
 
-/// Tells whether a file name ends with one of the extensions, case ignored.
-pub fn has_extension(file_name: &OsStr, extensions: &[&str]) -> bool {
-    Path::new(file_name).extension().is_some_and(|extension| extensions.iter().any(|wanted| extension.eq_ignore_ascii_case(wanted)))
-}
-
 /// File sent to the workers, with the position of its root.
 pub(crate) struct Submitted {
     /// Position of the root in the roots.
@@ -90,19 +112,21 @@ pub(crate) struct Submitted {
 /// Thread that walks the roots one after the other and submits the files that need work to the workers.
 pub(crate) struct Walker<'env, W: Work> {
     pub work: &'env W,
-    pub roots: &'env [W::Root],
+    pub roots: &'env [&'env W::Root],
+    pub selection: &'env [PathBuf],
     pub folders: Folders,
+    pub files: Files,
     pub threads: NonZeroUsize,
     pub overwrite: bool,
     pub remaining: AtomicUsize,
     pub closed: AtomicBool,
     pub queue: Arc<Queue>,
     pub tasks: Sender<Submitted>,
-    pub events: Sender<Event<W>>,
+    pub messages: Sender<Message<W>>,
 }
 
 impl<W: Work> Walker<'_, W> {
-    /// Walks each root until the limit runs out or nobody listens, sending `Walked` or `WalkFailed` for each one.
+    /// Walks each selected root until the limit runs out or nobody listens, sending its walk or `WalkFailed` for each one.
     pub fn walk_roots(&self) {
         for (root, value) in self.roots.iter().enumerate() {
             // stop
@@ -110,11 +134,18 @@ impl<W: Work> Walker<'_, W> {
                 return;
             }
 
+            // select
+            let folder = self.work.folder(value);
+            if !self.selection.is_empty() && !self.selection.iter().any(|selected| folder.starts_with(selected)) {
+                continue;
+            }
+
             // load
-            let tracking = match self.work.load(value) {
+            let loaded = panic::catch_unwind(AssertUnwindSafe(|| self.work.load(value))).unwrap_or_else(|payload| Err(error_from_panic(payload)));
+            let tracking = match loaded {
                 Ok(saved) => Tracking::from_saved(saved, self.overwrite),
                 Err(error) => {
-                    if self.events.send(Event::WalkFailed { root, error }).is_err() {
+                    if self.messages.send(Message::Event(Event::WalkFailed { root, error })).is_err() {
                         return;
                     }
                     continue;
@@ -122,14 +153,14 @@ impl<W: Work> Walker<'_, W> {
             };
 
             // walk
-            let (queued, coverage) = self.walk_root(root, &self.work.folder(value), &tracking);
-            if self.events.send(Event::Walked { root, walk: tracking.into_walk(queued, coverage) }).is_err() {
+            let (queued, coverage) = self.walk_root(root, &folder, &tracking);
+            if self.messages.send(Message::Walked { root, walk: tracking.into_walk(queued, coverage) }).is_err() {
                 return;
             }
         }
     }
 
-    /// Walks one root in parallel, skips the saved files with the same size, and submits the other accepted files while the limit allows; returns how many it submitted and how much of the root it listed.
+    /// Walks one root in parallel, skips the saved files with the same size, and submits the other files it takes while the limit allows; returns how many it submitted and how much of the root it listed.
     fn walk_root(&self, root: usize, folder: &Path, tracking: &Tracking<W::Saved>) -> (usize, WalkCoverage) {
         // walk
         let (queued, failures, stopped) = (AtomicUsize::new(0), AtomicU64::new(0), AtomicBool::new(false));
@@ -143,14 +174,14 @@ impl<W: Work> Walker<'_, W> {
                     Ok(found) => found,
                     Err(error) => {
                         failures.fetch_add(1, Ordering::Relaxed);
-                        return if self.events.send(Event::EntryFailed { root, error }).is_ok() { WalkState::Continue } else { WalkState::Quit };
+                        return if self.messages.send(Message::Event(Event::WalkFailed { root, error: error.into() })).is_ok() { WalkState::Continue } else { WalkState::Quit };
                     }
                 };
                 let directory = found.file_type().is_some_and(|kind| kind.is_dir());
                 if !self.folders.includes(&found) {
                     return if directory { WalkState::Skip } else { WalkState::Continue };
                 }
-                if directory || !found.file_type().is_some_and(|kind| kind.is_file()) || !self.work.accept(found.file_name()) {
+                if directory || !found.file_type().is_some_and(|kind| kind.is_file()) || !self.files.includes(found.file_name()) {
                     return WalkState::Continue;
                 }
                 let Some(suffix) = found.path().strip_prefix(folder).ok().and_then(Path::to_str) else {
@@ -165,7 +196,7 @@ impl<W: Work> Walker<'_, W> {
                     Ok(read) => read,
                     Err(error) => {
                         failures.fetch_add(1, Ordering::Relaxed);
-                        return if self.events.send(Event::EntryFailed { root, error }).is_ok() { WalkState::Continue } else { WalkState::Quit };
+                        return if self.messages.send(Message::Event(Event::WalkFailed { root, error: error.into() })).is_ok() { WalkState::Continue } else { WalkState::Quit };
                     }
                 };
                 task.relative.clear();
@@ -177,7 +208,7 @@ impl<W: Work> Walker<'_, W> {
 
                 // skip saved
                 if tracking.mark_found(&task.relative, size) {
-                    return if self.events.send(Event::Skipped { root, task: task.clone() }).is_ok() { WalkState::Continue } else { WalkState::Quit };
+                    return if self.messages.send(Message::Event(Event::Skipped { root, task: task.clone() })).is_ok() { WalkState::Continue } else { WalkState::Quit };
                 }
 
                 // submit

@@ -1,5 +1,4 @@
 use std::num::NonZeroUsize;
-use std::path::Path;
 use std::path::PathBuf;
 use std::thread;
 
@@ -27,13 +26,6 @@ pub struct WalkWorkArgs {
     /// Log the totals every few seconds, or one line per file.
     #[arg(short = 'l', long, value_enum, default_value_t = LogPattern::Progress)]
     pub log: LogPattern,
-}
-
-impl WalkWorkArgs {
-    /// Tells whether a folder is inside one of the roots, or whether there are no roots.
-    pub fn includes(&self, folder: impl AsRef<Path>) -> bool {
-        self.roots.is_empty() || self.roots.iter().any(|root| folder.as_ref().starts_with(root))
-    }
 }
 
 /// How a run reports its work: a line with the totals every few seconds, or one line per file.

@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use crate::Error;
 
-/// Work done on the files of some roots: what an earlier run saved for each root, which files to take, and how to process one.
+/// Work done on the files of some roots: what an earlier run saved for each root, and how to process one file.
 pub trait Work: Sync {
     /// Root to walk, such as a platform.
     type Root: Sync;
@@ -19,14 +19,21 @@ pub trait Work: Sync {
     /// Folder of a root.
     fn folder(&self, root: &Self::Root) -> PathBuf;
 
-    /// Loads the files an earlier run saved for a root: path relative to the root, size, and saved data.
-    fn load(&self, root: &Self::Root) -> Result<Vec<(String, u64, Self::Saved)>, Error>;
-
-    /// Tells whether to take a file by its name.
-    fn accept(&self, file_name: &OsStr) -> bool;
+    /// Loads the files an earlier run saved for a root.
+    fn load(&self, root: &Self::Root) -> Result<Vec<SavedFile<Self::Saved>>, Error>;
 
     /// Processes one file on a worker thread.
     fn process(&self, task: &Task) -> Result<Self::Output, Error>;
+}
+
+/// File an earlier run saved for a root.
+pub struct SavedFile<S> {
+    /// Path relative to the root folder, with `/` separators.
+    pub relative: String,
+    /// Size of the file in bytes when it was saved.
+    pub size: u64,
+    /// What the earlier run saved for the file.
+    pub data: S,
 }
 
 /// File found by a walk: handed to the workers, or skipped when an earlier run saved it with the same size.
@@ -71,4 +78,13 @@ impl Queue {
     pub fn is_empty(&self) -> bool {
         self.waiting.load(Ordering::Relaxed) == 0
     }
+}
+
+/// Turns the payload of a panic into an error with its message.
+pub(crate) fn error_from_panic(payload: Box<dyn Any + Send>) -> Error {
+    let message = match payload.downcast::<String>() {
+        Ok(message) => *message,
+        Err(payload) => payload.downcast_ref::<&str>().map_or("unknown cause", |message| message).to_owned(),
+    };
+    format!("panicked: {message}").into()
 }

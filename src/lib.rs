@@ -11,10 +11,11 @@ pub use args::LogPattern;
 #[cfg(feature = "clap")]
 pub use args::WalkWorkArgs;
 pub use events::Event;
+pub use walk::Files;
 pub use walk::Folders;
 pub use walk::Walk;
-pub use walk::has_extension;
 pub use walk_work::WalkWork;
+pub use work::SavedFile;
 pub use work::Task;
 pub use work::Work;
 

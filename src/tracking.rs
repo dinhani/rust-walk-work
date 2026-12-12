@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 
 use hashbrown::HashMap;
 
+use crate::SavedFile;
 use crate::Walk;
 use crate::walk::WalkCoverage;
 
@@ -14,10 +15,10 @@ pub(crate) struct Tracking<S> {
 
 impl<S> Tracking<S> {
     /// Creates the tracking of the saved files; with overwrite, every file found counts as replaced.
-    pub fn from_saved(saved: Vec<(String, u64, S)>, overwrite: bool) -> Self {
+    pub fn from_saved(saved: Vec<SavedFile<S>>, overwrite: bool) -> Self {
         let mut files = HashMap::with_capacity(saved.len());
-        for (relative, size, value) in saved {
-            files.insert(relative, Tracked { size, value, seen: AtomicBool::new(false), replaced: AtomicBool::new(false) });
+        for SavedFile { relative, size, data } in saved {
+            files.insert(relative, Tracked { size, data, seen: AtomicBool::new(false), replaced: AtomicBool::new(false) });
         }
         Tracking { files, overwrite }
     }
@@ -46,7 +47,7 @@ impl<S> Tracking<S> {
             .files
             .into_iter()
             .filter(|(_, tracked)| tracked.seen.load(Ordering::Relaxed) || (coverage.partial() && tracked.is_missing()))
-            .map(|(relative, tracked)| (relative, tracked.size, tracked.value))
+            .map(|(relative, tracked)| SavedFile { relative, size: tracked.size, data: tracked.data })
             .collect();
         Walk { queued, removed, kept_missing, kept }
     }
@@ -55,7 +56,7 @@ impl<S> Tracking<S> {
 /// Saved file with its size and data, marked by the walk.
 struct Tracked<S> {
     size: u64,
-    value: S,
+    data: S,
     seen: AtomicBool,
     replaced: AtomicBool,
 }

@@ -33,18 +33,3 @@ fn last_parallel_wins() {
 
     assert_eq!(run.parallel, NonZeroUsize::new(2).unwrap());
 }
-
-#[test]
-fn includes_everything_without_roots() {
-    let run = parse(&[]);
-
-    assert!(run.includes("Z:/any/folder"));
-}
-
-#[test]
-fn includes_only_folders_inside_roots() {
-    let run = parse(&["Z:/assets/emumovies"]);
-
-    assert!(run.includes("Z:/assets/emumovies/Atari 2600"));
-    assert!(!run.includes("Z:/assets/skraper/Atari 2600"));
-}

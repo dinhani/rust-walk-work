@@ -15,28 +15,30 @@ use crate::Work;
 pub enum Event<W: Work> {
     /// A worker processed a file.
     Processed { root: usize, task: Task, output: W::Output },
-    /// A worker failed to process a file.
+    /// A worker failed to process a file, or panicked on it.
     Failed { root: usize, task: Task, error: Error },
     /// The walk found a file an earlier run saved with the same size.
     Skipped { root: usize, task: Task },
-    /// The walk of a root ended, with what it found from the saved files.
-    Walked { root: usize, walk: Walk<W::Saved> },
-    /// The walk of a root ended and every file it submitted came back.
-    Finished { root: usize },
-    /// The run ended before a root that had events finished.
-    Unfinished { root: usize },
-    /// `load` failed, so the root was not walked.
+    /// The walk of a root ended and every file it submitted came back, with what it found from the saved files.
+    Finished { root: usize, walk: Walk<W::Saved> },
+    /// `load` failed, so the root was not walked, or the walk could not read an entry, so it keeps the saved files it did not find.
     WalkFailed { root: usize, error: Error },
-    /// The walk could not read an entry, so it keeps the saved files it did not find.
-    EntryFailed { root: usize, error: ignore::Error },
     /// The tick interval passed.
     Tick,
 }
 
+/// What the walker and the workers send to the calling thread.
+pub(crate) enum Message<W: Work> {
+    /// An event handed to the caller as it is.
+    Event(Event<W>),
+    /// The walk of a root ended, with what it found from the saved files.
+    Walked { root: usize, walk: Walk<W::Saved> },
+}
+
 /// Events of a run, received on the calling thread until the walker and every worker end.
 pub(crate) struct Events<W: Work> {
-    events: Receiver<Event<W>>,
-    runs: HashMap<usize, RootRun>,
+    messages: Receiver<Message<W>>,
+    runs: HashMap<usize, RootRun<W::Saved>>,
     ready: VecDeque<Event<W>>,
     tick_every: Option<Duration>,
     ticked: Instant,
@@ -45,15 +47,15 @@ pub(crate) struct Events<W: Work> {
 
 impl<W: Work> Events<W> {
     /// Creates the events of a run from the channel its threads send to.
-    pub(crate) fn new(events: Receiver<Event<W>>, tick_every: Option<Duration>) -> Self {
-        Events { events, runs: HashMap::new(), ready: VecDeque::with_capacity(2), tick_every, ticked: Instant::now(), disconnected: false }
+    pub(crate) fn new(messages: Receiver<Message<W>>, tick_every: Option<Duration>) -> Self {
+        Events { messages, runs: HashMap::new(), ready: VecDeque::with_capacity(2), tick_every, ticked: Instant::now(), disconnected: false }
     }
 }
 
 impl<W: Work> Iterator for Events<W> {
     type Item = Event<W>;
 
-    /// Returns the next event, adding `Finished` after the last event of a root, `Tick` each interval and `Unfinished` at the end.
+    /// Returns the next event, adding `Finished` after the last file of a root comes back and `Tick` each interval.
     fn next(&mut self) -> Option<Event<W>> {
         loop {
             // ready
@@ -74,64 +76,62 @@ impl<W: Work> Iterator for Events<W> {
 
             // receive
             let received = match self.tick_every {
-                Some(every) => self.events.recv_timeout(every.saturating_sub(self.ticked.elapsed())),
-                None => self.events.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(every) => self.messages.recv_timeout(every.saturating_sub(self.ticked.elapsed())),
+                None => self.messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
-            let event = match received {
-                Ok(event) => event,
+            let message = match received {
+                Ok(message) => message,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
                     self.disconnected = true;
-                    let mut unfinished = self.runs.drain().map(|(root, _)| root).collect::<Vec<_>>();
-                    unfinished.sort_unstable();
-                    self.ready.extend(unfinished.into_iter().map(|root| Event::Unfinished { root }));
-                    continue;
+                    return None;
                 }
             };
 
             // track
-            let root = match &event {
-                Event::Processed { root, .. } | Event::Failed { root, .. } => {
-                    self.runs.entry(*root).or_default().add_returned();
-                    Some(*root)
+            let root = match message {
+                Message::Walked { root, walk } => {
+                    self.runs.entry(root).or_insert_with(RootRun::new).walk = Some(walk);
+                    root
                 }
-                Event::Walked { root, walk } => {
-                    self.runs.entry(*root).or_default().set_queued(walk.queued);
-                    Some(*root)
+                Message::Event(event) => {
+                    let returned = match &event {
+                        Event::Processed { root, .. } | Event::Failed { root, .. } => Some(*root),
+                        _ => None,
+                    };
+                    self.ready.push_back(event);
+                    let Some(root) = returned else {
+                        continue;
+                    };
+                    self.runs.entry(root).or_insert_with(RootRun::new).returned += 1;
+                    root
                 }
-                _ => None,
             };
-            self.ready.push_back(event);
-            if let Some(root) = root
-                && self.runs.get(&root).is_some_and(RootRun::is_finished)
+
+            // finish
+            if self.runs.get(&root).is_some_and(RootRun::is_finished)
+                && let Some(RootRun { walk: Some(walk), .. }) = self.runs.remove(&root)
             {
-                self.runs.remove(&root);
-                self.ready.push_back(Event::Finished { root });
+                self.ready.push_back(Event::Finished { root, walk });
             }
         }
     }
 }
 
-/// Progress of one root: how many tasks its walk submitted, once known, and how many came back.
-#[derive(Default)]
-struct RootRun {
-    queued: Option<usize>,
+/// Progress of one root: what its walk found, once it ended, and how many submitted files came back.
+struct RootRun<S> {
+    walk: Option<Walk<S>>,
     returned: usize,
 }
 
-impl RootRun {
-    /// Records the tasks the walk submitted.
-    fn set_queued(&mut self, queued: usize) {
-        self.queued = Some(queued);
+impl<S> RootRun<S> {
+    /// Creates the progress of a root before any of its events.
+    fn new() -> Self {
+        RootRun { walk: None, returned: 0 }
     }
 
-    /// Records a task that came back from a worker.
-    fn add_returned(&mut self) {
-        self.returned += 1;
-    }
-
-    /// Tells whether the walk ended and every task it submitted came back.
+    /// Tells whether the walk ended and every file it submitted came back.
     fn is_finished(&self) -> bool {
-        self.queued == Some(self.returned)
+        self.walk.as_ref().is_some_and(|walk| walk.queued == self.returned)
     }
 }
