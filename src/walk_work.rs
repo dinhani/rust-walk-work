@@ -13,7 +13,7 @@ use crate::Work;
 use crate::walk::Submitted;
 use crate::walk::Walker;
 
-/// Settings of a run: one walker thread that submits the new files of each root, and worker threads that process them.
+/// Settings of a run: one walker thread that submits the files of each root that need work, and worker threads that process them.
 pub struct WalkWork<'env, W: Work> {
     work: &'env W,
     roots: &'env [W::Root],

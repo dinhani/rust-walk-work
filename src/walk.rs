@@ -95,7 +95,7 @@ pub(crate) struct Submitted<K> {
     pub task: Task<K>,
 }
 
-/// Thread that walks the roots one after the other and submits the new files to the workers.
+/// Thread that walks the roots one after the other and submits the files that need work to the workers.
 pub(crate) struct Walker<'env, W: Work> {
     pub work: &'env W,
     pub roots: &'env [W::Root],
@@ -189,7 +189,7 @@ impl<W: Work> Walker<'_, W> {
                     return WalkState::Continue;
                 }
 
-                // submit new
+                // submit
                 if self.remaining.try_update(Ordering::Relaxed, Ordering::Relaxed, |left: usize| left.checked_sub(1)).is_err() {
                     stopped.store(true, Ordering::Relaxed);
                     return WalkState::Quit;
