@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
@@ -14,12 +15,16 @@ use ignore::WalkBuilder;
 
 use crate::Task;
 use crate::Work;
+#[cfg(feature = "nfs")]
+use crate::nfs::NfsMounts;
+#[cfg(feature = "nfs")]
+use crate::nfs::NfsUrl;
 use crate::runs::Message;
 use crate::slots::Slots;
 use crate::tracking::Tracking;
 use crate::work::Queues;
 
-const PATH_CAPACITY: usize = 512;
+pub(crate) const PATH_CAPACITY: usize = 512;
 
 /// What the walk of a root found: the records to keep, how many missing files it removed, and how many files it submitted.
 pub(crate) struct Walk<R> {
@@ -39,7 +44,7 @@ pub(crate) enum WalkCoverage {
 
 impl WalkCoverage {
     /// Coverage of a walk from whether an entry failed and whether it stopped early.
-    fn from_walk(failed: bool, stopped: bool) -> Self {
+    pub fn from_walk(failed: bool, stopped: bool) -> Self {
         if !failed && !stopped { WalkCoverage::Complete } else { WalkCoverage::Partial }
     }
 
@@ -47,6 +52,47 @@ impl WalkCoverage {
     pub fn partial(self) -> bool {
         self == WalkCoverage::Partial
     }
+}
+
+/// Folders and files a walk takes: the root subfolders it walks, the folders it skips, and the extensions and names of the files it takes.
+#[derive(Clone, Copy)]
+pub(crate) struct Filter {
+    pub folders: &'static [&'static str],
+    pub skipped_folders: &'static [&'static str],
+    pub extensions: &'static [&'static str],
+    pub accept: fn(&str) -> bool,
+}
+
+impl Filter {
+    /// Tells whether the walk enters a folder at this depth, the root being at 0.
+    pub fn takes_folder(&self, name: &OsStr, depth: usize) -> bool {
+        if depth == 0 {
+            return true;
+        }
+        if self.skipped_folders.iter().any(|skipped| name.eq_ignore_ascii_case(skipped)) {
+            return false;
+        }
+        depth != 1 || self.folders.is_empty() || self.folders.iter().any(|folder| name.eq_ignore_ascii_case(folder))
+    }
+
+    /// Tells whether the walk takes a file at this depth, the root being at 0.
+    pub fn takes_file(&self, name: &str, depth: usize) -> bool {
+        if depth == 1 && !self.folders.is_empty() {
+            return false;
+        }
+        let extension_taken = self.extensions.is_empty() || Path::new(name).extension().is_some_and(|extension| self.extensions.iter().any(|wanted| extension.eq_ignore_ascii_case(wanted)));
+        extension_taken && (self.accept)(name)
+    }
+}
+
+/// What the walk did with a file it took.
+pub(crate) enum Submission {
+    /// Skipped, because a record of it with the same size was loaded.
+    Skipped,
+    /// Sent to the readers.
+    Queued,
+    /// Not sent, because the limit ran out or nobody listens: the walk stops.
+    Stopped,
 }
 
 /// File sent to the readers, with the position of its root.
@@ -72,10 +118,7 @@ pub(crate) struct Walker<'env, W: Work> {
     pub work: &'env W,
     pub roots: &'env [&'env W::Root],
     pub selection: &'env [PathBuf],
-    pub folders: &'static [&'static str],
-    pub skipped_folders: &'static [&'static str],
-    pub extensions: &'static [&'static str],
-    pub accept: fn(&str) -> bool,
+    pub filter: Filter,
     pub threads: NonZeroUsize,
     pub overwrite: bool,
     pub remaining: AtomicUsize,
@@ -84,6 +127,8 @@ pub(crate) struct Walker<'env, W: Work> {
     pub slots: &'env Slots,
     pub tasks: Sender<Submitted>,
     pub messages: Sender<Message<W>>,
+    #[cfg(feature = "nfs")]
+    pub nfs: NfsMounts,
 }
 
 impl<W: Work> Walker<'_, W> {
@@ -137,28 +182,34 @@ impl<W: Work> Walker<'_, W> {
         });
     }
 
-    /// Walks one root on the calling thread, skips the files with a record of the same size, and submits the other files it takes while the limit allows; returns the records to keep, how many it removed and how many it submitted.
+    /// Walks one root on the calling thread, from disk or over NFS when its folder is an `nfs://` URL, skips the files with a record of the same size, and submits the other files it takes while the limit allows; returns the records to keep, how many it removed and how many it submitted.
     fn walk_root(&self, root: usize, value: &W::Root, tracking: Tracking<W>) -> Walk<W::Record> {
-        // walk
+        // nfs
         let folder = value.as_ref();
-        let folders = self.folders;
-        let skipped_folders = self.skipped_folders;
+        #[cfg(feature = "nfs")]
+        if let Some(url) = folder.to_str().filter(|text| NfsUrl::is_url(text)) {
+            return self.walk_nfs_root(root, value, url, tracking);
+        }
+
+        // walk
+        let filter = self.filter;
         let entries = WalkBuilder::new(folder)
             .standard_filters(false)
             .hidden(true)
-            .filter_entry(move |found| {
-                let directory = found.file_type().is_some_and(|kind| kind.is_dir());
-                if directory && found.depth() > 0 && skipped_folders.iter().any(|name| found.file_name().eq_ignore_ascii_case(name)) {
-                    return false;
-                }
-                found.depth() != 1 || folders.is_empty() || (directory && folders.iter().any(|name| found.file_name().eq_ignore_ascii_case(name)))
-            })
+            .filter_entry(move |found| !found.file_type().is_some_and(|kind| kind.is_dir()) || filter.takes_folder(found.file_name(), found.depth()))
             .build();
         let mut queued = 0;
         let mut failed = false;
         let mut stopped = false;
-        let mut task =
-            Task { relative: String::with_capacity(PATH_CAPACITY), path: PathBuf::with_capacity(PATH_CAPACITY), size: 0, modified: SystemTime::UNIX_EPOCH, queues: Arc::clone(&self.queues) };
+        let mut task = Task {
+            relative: String::with_capacity(PATH_CAPACITY),
+            path: PathBuf::with_capacity(PATH_CAPACITY),
+            size: 0,
+            modified: SystemTime::UNIX_EPOCH,
+            queues: Arc::clone(&self.queues),
+            #[cfg(feature = "nfs")]
+            nfs: None,
+        };
         for result in entries {
             // filter files
             let found = match result {
@@ -175,8 +226,7 @@ impl<W: Work> Walker<'_, W> {
             let Some(name) = found.file_name().to_str() else {
                 continue;
             };
-            let extension_taken = self.extensions.is_empty() || Path::new(name).extension().is_some_and(|extension| self.extensions.iter().any(|wanted| extension.eq_ignore_ascii_case(wanted)));
-            if !extension_taken || !(self.accept)(name) {
+            if !self.filter.takes_file(name, found.depth()) {
                 continue;
             }
             let Some(suffix) = found.path().strip_prefix(folder).ok().and_then(Path::to_str) else {
@@ -199,45 +249,63 @@ impl<W: Work> Walker<'_, W> {
             task.path.as_mut_os_string().clear();
             task.path.as_mut_os_string().push(found.path());
 
-            // skip done
-            if tracking.mark_unchanged(&task.relative, task.size) {
-                self.work.file_skipped(&task);
-                continue;
-            }
-
             // submit
-            if self.remaining.try_update(Ordering::Relaxed, Ordering::Relaxed, |left: usize| left.checked_sub(1)).is_err() {
-                stopped = true;
-                break;
-            }
-            self.queues.read.push();
-            let sent = match self.tasks.try_send(Submitted { root, task: task.clone() }) {
-                Ok(()) => true,
-                Err(TrySendError::Full(submitted)) => {
-                    self.slots.give();
-                    let sent = self.tasks.send(submitted).is_ok();
-                    self.slots.take();
-                    sent
+            match self.submit(root, &task, &tracking) {
+                Submission::Skipped => {}
+                Submission::Queued => queued += 1,
+                Submission::Stopped => {
+                    stopped = true;
+                    break;
                 }
-                Err(TrySendError::Disconnected(_)) => false,
-            };
-            if !sent {
-                self.queues.read.pop();
-                self.closed.store(true, Ordering::Relaxed);
-                stopped = true;
-                break;
             }
-            tracking.mark_replaced(&task.relative);
-            queued += 1;
         }
 
         // report
         tracking.into_walk(queued, WalkCoverage::from_walk(failed, stopped))
     }
+
+    /// Skips a file with a record of the same size, or sends it to the readers while the limit allows, lending the I/O thread to the readers while the read queue is full.
+    pub(crate) fn submit(&self, root: usize, task: &Task, tracking: &Tracking<W>) -> Submission {
+        // skip done
+        if tracking.mark_unchanged(&task.relative, task.size) {
+            self.work.file_skipped(task);
+            return Submission::Skipped;
+        }
+
+        // limit
+        if self.remaining.try_update(Ordering::Relaxed, Ordering::Relaxed, |left: usize| left.checked_sub(1)).is_err() {
+            return Submission::Stopped;
+        }
+
+        // send
+        self.queues.read.push();
+        let sent = match self.tasks.try_send(Submitted { root, task: task.clone() }) {
+            Ok(()) => true,
+            Err(TrySendError::Full(submitted)) => {
+                self.slots.give();
+                let sent = self.tasks.send(submitted).is_ok();
+                self.slots.take();
+                sent
+            }
+            Err(TrySendError::Disconnected(_)) => false,
+        };
+        if !sent {
+            self.queues.read.pop();
+            self.closed.store(true, Ordering::Relaxed);
+            return Submission::Stopped;
+        }
+        tracking.mark_replaced(&task.relative);
+        Submission::Queued
+    }
 }
 
-/// Folder resolved for comparing root folders: absolute, with links followed when it exists, and in lowercase.
+/// Folder resolved for comparing root folders: absolute, with links followed when it exists, and in lowercase; an `nfs://` URL is only normalized.
 pub(crate) fn resolve_folder(folder: &Path) -> PathBuf {
+    #[cfg(feature = "nfs")]
+    if let Some(text) = folder.to_str().filter(|text| NfsUrl::is_url(text)) {
+        let normalized = NfsUrl::parse(text).map_or_else(|_| text.to_owned(), |url| url.to_string());
+        return PathBuf::from(normalized.to_lowercase());
+    }
     let resolved = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
     PathBuf::from(resolved.to_string_lossy().to_lowercase())
 }

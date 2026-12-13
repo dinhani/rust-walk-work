@@ -106,7 +106,7 @@ covers.walk(&platforms, &args)
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 
-`Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, `read_queued()`, the number of files waiting for a reader, and `work_queued()`, the number of read files waiting for a worker. Neither counts the files being read or processed.
+`Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, `read()` and `read_range(offset, len)`, which read it from disk or over NFS, `read_queued()`, the number of files waiting for a reader, and `work_queued()`, the number of read files waiting for a worker. Neither counts the files being read or processed.
 
 `roots` in the arguments match the root folders resolved and case ignored, so a relative path or a different case selects the same roots.
 
@@ -118,6 +118,19 @@ The library does not catch panics: a panic in a `Work` method ends the run.
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `records` | Records kept, then the ones processed. Kept: files found with the same size, and files not found when the walk did not list every file (failed entry, limit) |
 | `changed` | Whether the walk processed files or removed the records of files not found                                                                                   |
+
+## NFS
+
+With the `nfs` feature, a root whose folder is `nfs://<server>[:<port>]/<path>` is walked and read over NFSv3, without mounting it in the system:
+
+```toml
+walk-work = { git = "https://github.com/dinhani/rust-walk-work", tag = "v0.1.0", features = ["nfs"] }
+```
+
+- The port is the NFS port; without it, the portmapper gives it. `\` separators and trailing ones are accepted.
+- The run mounts each export once: the folder itself, or the longest export that holds it when the server refuses to mount a subfolder. Roots on the same server share its connections.
+- Connections come from a privileged port (below 1024), as most servers require, or from any port when the system refuses to bind one. Calls use `AUTH_SYS` as root, which servers that squash root map to their anonymous user.
+- `Task::path` is the file's `nfs://` URL; `Task::read` and `Task::read_range` read it by its handle, with no lookup.
 
 ## Arguments
 
