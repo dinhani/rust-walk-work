@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::thread;
 use std::time::SystemTime;
 
 use crossbeam_channel::Sender;
 use crossbeam_channel::TrySendError;
 use ignore::WalkBuilder;
-use ignore::WalkState;
 
 use crate::Task;
 use crate::Work;
@@ -67,7 +67,7 @@ pub(crate) struct ReadFile<C> {
     pub content: C,
 }
 
-/// Walk of the roots one after the other, each on several threads, that submits the files that need work to the readers.
+/// Walk of the roots on several threads, each taking the next root and walking it alone, that submits the files that need work to the readers.
 pub(crate) struct Walker<'env, W: Work> {
     pub work: &'env W,
     pub roots: &'env [&'env W::Root],
@@ -87,133 +87,146 @@ pub(crate) struct Walker<'env, W: Work> {
 }
 
 impl<W: Work> Walker<'_, W> {
-    /// Walks each selected root until the limit runs out or nobody listens, sending its walk, or calling `root_failed` when its records could not be loaded.
+    /// Walks the selected roots on `threads` threads, each taking the next root until the limit runs out or nobody listens, sending the walk of each root, or calling `root_failed` when its records could not be loaded.
     pub fn walk_roots(&self) {
-        for (root, value) in self.roots.iter().enumerate() {
-            // stop
-            if self.remaining.load(Ordering::Relaxed) == 0 || self.closed.load(Ordering::Relaxed) {
-                return;
-            }
+        let next = AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for _ in 0..self.threads.get() {
+                scope.spawn(|| {
+                    loop {
+                        // stop
+                        if self.remaining.load(Ordering::Relaxed) == 0 || self.closed.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let root = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(value) = self.roots.get(root) else {
+                            return;
+                        };
 
-            // select
-            if !self.selection.is_empty() && !self.selection.iter().any(|selected| resolve_folder(value.as_ref()).starts_with(selected)) {
-                continue;
-            }
+                        // select
+                        if !self.selection.is_empty() {
+                            let folder = resolve_folder(value.as_ref());
+                            if !self.selection.iter().any(|selected| folder.starts_with(selected)) {
+                                continue;
+                            }
+                        }
 
-            // load
-            let tracking = match self.work.load(value) {
-                Ok(records) => Tracking::from_records::<W>(records, self.overwrite),
+                        // load
+                        let tracking = match self.work.load(value) {
+                            Ok(records) => Tracking::<W>::from_records(records, self.overwrite),
+                            Err(error) => {
+                                self.work.root_failed(value, error);
+                                continue;
+                            }
+                        };
+
+                        // walk
+                        let walk = self.walk_root(root, value, tracking);
+                        if self.messages.send(Message::Walked { root, walk }).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// Walks one root on the calling thread, skips the files with a record of the same size, and submits the other files it takes while the limit allows; returns the records to keep, how many it removed and how many it submitted.
+    fn walk_root(&self, root: usize, value: &W::Root, tracking: Tracking<W>) -> Walk<W::Record> {
+        // walk
+        let folder = value.as_ref();
+        let folders = self.folders;
+        let skipped_folders = self.skipped_folders;
+        let entries = WalkBuilder::new(folder)
+            .standard_filters(false)
+            .hidden(true)
+            .filter_entry(move |found| {
+                let directory = found.file_type().is_some_and(|kind| kind.is_dir());
+                if directory && found.depth() > 0 && skipped_folders.iter().any(|name| found.file_name().eq_ignore_ascii_case(name)) {
+                    return false;
+                }
+                found.depth() != 1 || folders.is_empty() || (directory && folders.iter().any(|name| found.file_name().eq_ignore_ascii_case(name)))
+            })
+            .build();
+        let mut queued = 0;
+        let mut failed = false;
+        let mut stopped = false;
+        let mut task =
+            Task { relative: String::with_capacity(PATH_CAPACITY), path: PathBuf::with_capacity(PATH_CAPACITY), size: 0, modified: SystemTime::UNIX_EPOCH, queues: Arc::clone(&self.queues) };
+        for result in entries {
+            // filter files
+            let found = match result {
+                Ok(found) => found,
                 Err(error) => {
-                    self.work.root_failed(value, error);
+                    failed = true;
+                    self.work.root_failed(value, error.into());
                     continue;
                 }
             };
-
-            // walk
-            let walk = self.walk_root(root, value, tracking);
-            if self.messages.send(Message::Walked { root, walk }).is_err() {
-                return;
+            if !found.file_type().is_some_and(|kind| kind.is_file()) {
+                continue;
             }
+            let Some(name) = found.file_name().to_str() else {
+                continue;
+            };
+            let extension_taken = self.extensions.is_empty() || Path::new(name).extension().is_some_and(|extension| self.extensions.iter().any(|wanted| extension.eq_ignore_ascii_case(wanted)));
+            if !extension_taken || !(self.accept)(name) {
+                continue;
+            }
+            let Some(suffix) = found.path().strip_prefix(folder).ok().and_then(Path::to_str) else {
+                continue;
+            };
+
+            // read file
+            let read = found.metadata().and_then(|metadata| {
+                task.size = metadata.len();
+                task.modified = metadata.modified().map_err(|error| ignore::Error::WithPath { path: found.path().to_path_buf(), err: Box::new(ignore::Error::Io(error)) })?;
+                Ok(())
+            });
+            if let Err(error) = read {
+                failed = true;
+                self.work.root_failed(value, error.into());
+                continue;
+            }
+            task.relative.clear();
+            task.relative.extend(suffix.chars().map(|character| if character == '\\' { '/' } else { character }));
+            task.path.as_mut_os_string().clear();
+            task.path.as_mut_os_string().push(found.path());
+
+            // skip done
+            if tracking.mark_unchanged(&task.relative, task.size) {
+                self.work.file_skipped(&task);
+                continue;
+            }
+
+            // submit
+            if self.remaining.try_update(Ordering::Relaxed, Ordering::Relaxed, |left: usize| left.checked_sub(1)).is_err() {
+                stopped = true;
+                break;
+            }
+            self.queues.read.push();
+            let sent = match self.tasks.try_send(Submitted { root, task: task.clone() }) {
+                Ok(()) => true,
+                Err(TrySendError::Full(submitted)) => {
+                    self.slots.give();
+                    let sent = self.tasks.send(submitted).is_ok();
+                    self.slots.take();
+                    sent
+                }
+                Err(TrySendError::Disconnected(_)) => false,
+            };
+            if !sent {
+                self.queues.read.pop();
+                self.closed.store(true, Ordering::Relaxed);
+                stopped = true;
+                break;
+            }
+            tracking.mark_replaced(&task.relative);
+            queued += 1;
         }
-    }
-
-    /// Walks one root in parallel, skips the files with a record of the same size, and submits the other files it takes while the limit allows; returns the records to keep, how many it removed and how many it submitted.
-    fn walk_root(&self, root: usize, value: &W::Root, tracking: Tracking<W::Record>) -> Walk<W::Record> {
-        // walk
-        let folder = value.as_ref();
-        let queued = AtomicUsize::new(0);
-        let failed = AtomicBool::new(false);
-        let stopped = AtomicBool::new(false);
-        WalkBuilder::new(folder).standard_filters(false).hidden(true).threads(self.threads.get()).build_parallel().run(|| {
-            let queued = &queued;
-            let failed = &failed;
-            let stopped = &stopped;
-            let tracking = &tracking;
-            let mut task =
-                Task { relative: String::with_capacity(PATH_CAPACITY), path: PathBuf::with_capacity(PATH_CAPACITY), size: 0, modified: SystemTime::UNIX_EPOCH, queues: Arc::clone(&self.queues) };
-            Box::new(move |result| {
-                // filter files
-                let found = match result {
-                    Ok(found) => found,
-                    Err(error) => {
-                        failed.store(true, Ordering::Relaxed);
-                        self.work.root_failed(value, error.into());
-                        return WalkState::Continue;
-                    }
-                };
-                let directory = found.file_type().is_some_and(|kind| kind.is_dir());
-                if directory && found.depth() > 0 && self.skipped_folders.iter().any(|name| found.file_name().eq_ignore_ascii_case(name)) {
-                    return WalkState::Skip;
-                }
-                if found.depth() == 1 && !self.folders.is_empty() && !(directory && self.folders.iter().any(|name| found.file_name().eq_ignore_ascii_case(name))) {
-                    return if directory { WalkState::Skip } else { WalkState::Continue };
-                }
-                if directory || !found.file_type().is_some_and(|kind| kind.is_file()) {
-                    return WalkState::Continue;
-                }
-                let Some(name) = found.file_name().to_str() else {
-                    return WalkState::Continue;
-                };
-                let extension_taken = self.extensions.is_empty() || Path::new(name).extension().is_some_and(|extension| self.extensions.iter().any(|wanted| extension.eq_ignore_ascii_case(wanted)));
-                if !extension_taken || !(self.accept)(name) {
-                    return WalkState::Continue;
-                }
-                let Some(suffix) = found.path().strip_prefix(folder).ok().and_then(Path::to_str) else {
-                    return WalkState::Continue;
-                };
-
-                // read file
-                let read = found.metadata().and_then(|metadata| {
-                    task.size = metadata.len();
-                    task.modified = metadata.modified().map_err(|error| ignore::Error::WithPath { path: found.path().to_path_buf(), err: Box::new(ignore::Error::Io(error)) })?;
-                    Ok(())
-                });
-                if let Err(error) = read {
-                    failed.store(true, Ordering::Relaxed);
-                    self.work.root_failed(value, error.into());
-                    return WalkState::Continue;
-                }
-                task.relative.clear();
-                task.relative.extend(suffix.chars().map(|character| if character == '\\' { '/' } else { character }));
-                task.path.as_mut_os_string().clear();
-                task.path.as_mut_os_string().push(found.path());
-
-                // skip done
-                if tracking.mark_unchanged(&task.relative, task.size) {
-                    self.work.file_skipped(&task);
-                    return WalkState::Continue;
-                }
-
-                // submit
-                if self.remaining.try_update(Ordering::Relaxed, Ordering::Relaxed, |left: usize| left.checked_sub(1)).is_err() {
-                    stopped.store(true, Ordering::Relaxed);
-                    return WalkState::Quit;
-                }
-                self.queues.read.push();
-                let sent = match self.tasks.try_send(Submitted { root, task: task.clone() }) {
-                    Ok(()) => true,
-                    Err(TrySendError::Full(submitted)) => {
-                        self.slots.give();
-                        let sent = self.tasks.send(submitted).is_ok();
-                        self.slots.take();
-                        sent
-                    }
-                    Err(TrySendError::Disconnected(_)) => false,
-                };
-                if !sent {
-                    self.queues.read.pop();
-                    self.closed.store(true, Ordering::Relaxed);
-                    stopped.store(true, Ordering::Relaxed);
-                    return WalkState::Quit;
-                }
-                tracking.mark_replaced(&task.relative);
-                queued.fetch_add(1, Ordering::Relaxed);
-                WalkState::Continue
-            })
-        });
 
         // report
-        tracking.into_walk(queued.into_inner(), WalkCoverage::from_walk(failed.into_inner(), stopped.into_inner()))
+        tracking.into_walk(queued, WalkCoverage::from_walk(failed, stopped))
     }
 }
 
