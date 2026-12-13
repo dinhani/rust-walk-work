@@ -11,13 +11,15 @@ use walk_work::Work;
 
 const THREADS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
-/// Work over the files of a test root with some files done before, failing to read or process one, or slow on one, that records what the run called.
+/// Work over the files of a test root with some files done before, failing to check, read or process one, or slow on one, that records what the run called.
 #[derive(Default)]
 struct TextFiles {
     done: &'static [&'static str],
+    failing_check: Option<&'static str>,
     failing_read: Option<&'static str>,
     failing_work: Option<&'static str>,
     slow: Option<&'static str>,
+    loads: boxcar::Vec<PathBuf>,
     processed: boxcar::Vec<String>,
     contents: boxcar::Vec<String>,
     ranges: boxcar::Vec<Vec<u8>>,
@@ -32,22 +34,27 @@ struct TextFiles {
 
 impl Work for TextFiles {
     type Root = PathBuf;
-    type Record = String;
+    type Loaded = Vec<String>;
     type Content = String;
-
-    fn record_path(record: &String) -> &str {
-        record
-    }
-
-    fn record_size(_record: &String) -> u64 {
-        1
-    }
+    type Output = String;
 
     fn load(&self, root: &PathBuf) -> anyhow::Result<Vec<String>> {
+        self.loads.push(root.clone());
         if !root.exists() {
             anyhow::bail!("root missing");
         }
         Ok(self.done.iter().map(|relative| relative.to_string()).collect())
+    }
+
+    fn is_processed(&self, done: &mut Vec<String>, task: &Task) -> anyhow::Result<bool> {
+        if self.failing_check == Some(task.relative.as_str()) {
+            anyhow::bail!("failing check");
+        }
+        let Some(position) = done.iter().position(|relative| *relative == task.relative) else {
+            return Ok(false);
+        };
+        done.swap_remove(position);
+        Ok(true)
     }
 
     fn read(&self, task: &Task) -> anyhow::Result<String> {
@@ -84,21 +91,22 @@ impl Work for TextFiles {
         self.root_failed.push(root.clone());
     }
 
-    fn root_checkpointed(&self, _root: &PathBuf, records: &[String]) {
-        self.checkpoints.push(records.to_vec());
+    fn root_checkpointed(&self, _root: &PathBuf, outputs: &[String]) {
+        self.checkpoints.push(outputs.to_vec());
     }
 
-    fn root_finished(&self, root: &PathBuf, records: Vec<String>, changed: bool) {
-        self.finished.push(Finished { root: root.clone(), records: sorted(records.iter()), changed });
+    fn root_finished(&self, root: &PathBuf, loaded: Option<Vec<String>>, outputs: Vec<String>, complete: bool) {
+        self.finished.push(Finished { root: root.clone(), loaded: loaded.map(|done| sorted(done.iter())), outputs: sorted(outputs.iter()), complete });
     }
 }
 
-/// What `root_finished` got for a root: its sorted records and whether the walk changed any file.
+/// What `root_finished` got for a root: the sorted done files `is_processed` did not find, its sorted outputs, and whether the walk listed every file.
 #[derive(Debug, PartialEq)]
 struct Finished {
     root: PathBuf,
-    records: Vec<String>,
-    changed: bool,
+    loaded: Option<Vec<String>>,
+    outputs: Vec<String>,
+    complete: bool,
 }
 
 /// Creates a folder with one-byte files at the relative paths.
@@ -124,10 +132,10 @@ fn sorted<'a>(paths: impl Iterator<Item = &'a String>) -> Vec<String> {
     paths
 }
 
-/// Records of the only finished root.
-fn finished_records(work: &TextFiles) -> Vec<String> {
+/// Outputs of the only finished root.
+fn finished_outputs(work: &TextFiles) -> Vec<String> {
     assert_eq!(work.finished.count(), 1);
-    work.finished[0].records.clone()
+    work.finished[0].outputs.clone()
 }
 
 #[test]
@@ -138,52 +146,63 @@ fn processes_taken_files_then_finishes() {
 
     work.walk(&[&root], &create_args()).extensions(&["txt"]).run();
 
-    assert_eq!(work.finished.into_iter().collect::<Vec<_>>(), [Finished { root, records: vec!["a.txt".into(), "b.txt".into()], changed: true }]);
+    assert_eq!(work.finished.into_iter().collect::<Vec<_>>(), [Finished { root, loaded: Some(Vec::new()), outputs: vec!["a.txt".into(), "b.txt".into()], complete: true }]);
 }
 
 #[test]
-fn skips_done_files_with_same_size() {
-    let dir = create_root(&["same.txt", "new.txt"]);
-    let work = TextFiles { done: &["same.txt"], ..TextFiles::default() };
+fn is_processed_skips_file() {
+    let dir = create_root(&["done.txt", "new.txt"]);
+    let work = TextFiles { done: &["done.txt", "gone.txt"], ..TextFiles::default() };
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).extensions(&["txt"]).run();
 
-    assert_eq!(sorted(work.skipped.iter().map(|(_, path)| path)), ["same.txt"]);
+    assert_eq!(sorted(work.skipped.iter().map(|(_, path)| path)), ["done.txt"]);
     assert_eq!(sorted(work.processed.iter().map(|(_, path)| path)), ["new.txt"]);
-    assert_eq!(finished_records(&work), ["new.txt", "same.txt"]);
+    assert_eq!(work.finished[0].loaded, Some(vec!["gone.txt".to_owned()]));
 }
 
 #[test]
-fn complete_walk_removes_missing_files() {
+fn is_processed_error_fails_file() {
+    let dir = create_root(&["a.txt", "b.txt"]);
+    let work = TextFiles { failing_check: Some("a.txt"), ..TextFiles::default() };
+
+    work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
+
+    assert_eq!(sorted(work.failed.iter().map(|(_, path)| path)), ["a.txt"]);
+    assert_eq!(finished_outputs(&work), ["b.txt"]);
+}
+
+#[test]
+fn overwrite_skips_load_and_is_processed() {
     let dir = create_root(&["a.txt"]);
-    let work = TextFiles { done: &["a.txt", "gone.txt"], ..TextFiles::default() };
+    let work = TextFiles { done: &["a.txt"], ..TextFiles::default() };
 
-    work.walk(&[&dir.path().to_path_buf()], &create_args()).extensions(&["txt"]).run();
+    work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { overwrite: true, ..create_args() }).run();
 
-    assert_eq!(finished_records(&work), ["a.txt"]);
-    assert!(work.finished[0].changed);
+    assert_eq!(work.loads.count(), 0);
+    assert_eq!(work.finished[0].loaded, None);
+    assert_eq!(finished_outputs(&work), ["a.txt"]);
 }
 
 #[test]
-fn limit_stops_walk_and_keeps_missing_files() {
+fn limit_finishes_incomplete() {
     let dir = create_root(&["a.txt", "b.txt", "c.txt"]);
-    let work = TextFiles { done: &["gone.txt"], ..TextFiles::default() };
+    let work = TextFiles::default();
 
-    work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { limit: NonZeroUsize::new(1), ..create_args() }).extensions(&["txt"]).run();
+    work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { limit: NonZeroUsize::new(1), ..create_args() }).run();
 
     assert_eq!(work.processed.count(), 1);
-    assert!(finished_records(&work).contains(&"gone.txt".to_owned()));
+    assert!(!work.finished[0].complete);
 }
 
 #[test]
-fn limit_with_overwrite_keeps_records_not_processed() {
+fn limit_counts_only_queued_files() {
     let dir = create_root(&["a.txt", "b.txt", "c.txt"]);
-    let work = TextFiles { done: &["a.txt", "b.txt", "c.txt"], ..TextFiles::default() };
+    let work = TextFiles { done: &["a.txt", "b.txt"], ..TextFiles::default() };
 
-    work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { limit: NonZeroUsize::new(1), overwrite: true, ..create_args() }).run();
+    work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { limit: NonZeroUsize::new(1), ..create_args() }).run();
 
-    assert_eq!(work.processed.count(), 1);
-    assert_eq!(finished_records(&work), ["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(finished_outputs(&work), ["c.txt"]);
 }
 
 #[test]
@@ -193,7 +212,7 @@ fn max_read_queued_processes_every_file() {
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).max_read_queued(1).run();
 
-    assert_eq!(finished_records(&work), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+    assert_eq!(finished_outputs(&work), ["a.txt", "b.txt", "c.txt", "d.txt"]);
 }
 
 #[test]
@@ -203,7 +222,7 @@ fn walk_waiting_on_full_read_queue_lends_its_io_thread() {
 
     work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { threads_io: NonZeroUsize::MIN, ..create_args() }).max_read_queued(1).run();
 
-    assert_eq!(finished_records(&work), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+    assert_eq!(finished_outputs(&work), ["a.txt", "b.txt", "c.txt", "d.txt"]);
 }
 
 #[test]
@@ -213,7 +232,7 @@ fn walk_taking_every_io_thread_still_reads() {
 
     work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { threads_walk: Some(THREADS), ..create_args() }).run();
 
-    assert_eq!(finished_records(&work), ["a.txt", "b.txt"]);
+    assert_eq!(finished_outputs(&work), ["a.txt", "b.txt"]);
 }
 
 #[test]
@@ -223,7 +242,7 @@ fn max_work_queued_processes_every_file() {
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).max_work_queued(1).run();
 
-    assert_eq!(finished_records(&work), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+    assert_eq!(finished_outputs(&work), ["a.txt", "b.txt", "c.txt", "d.txt"]);
 }
 
 #[test]
@@ -248,24 +267,13 @@ fn read_range_gets_part_of_file() {
 }
 
 #[test]
-fn overwrite_processes_done_files() {
-    let dir = create_root(&["a.txt"]);
-    let work = TextFiles { done: &["a.txt"], ..TextFiles::default() };
-
-    work.walk(&[&dir.path().to_path_buf()], &WalkWorkArgs { overwrite: true, ..create_args() }).extensions(&["txt"]).run();
-
-    assert_eq!(sorted(work.processed.iter().map(|(_, path)| path)), ["a.txt"]);
-    assert_eq!(finished_records(&work), ["a.txt"]);
-}
-
-#[test]
 fn folders_walk_only_those_folders() {
     let dir = create_root(&["Manuals/a.txt", "Manuals/sub/b.txt", "other/c.txt", "d.txt"]);
     let work = TextFiles::default();
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).folders(&["manuals"]).run();
 
-    assert_eq!(finished_records(&work), ["Manuals/a.txt", "Manuals/sub/b.txt"]);
+    assert_eq!(finished_outputs(&work), ["Manuals/a.txt", "Manuals/sub/b.txt"]);
 }
 
 #[test]
@@ -275,7 +283,7 @@ fn skip_folders_leave_out_those_folders_at_any_depth() {
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).skip_folders(&["frames"]).run();
 
-    assert_eq!(finished_records(&work), ["a.txt", "video/d.txt"]);
+    assert_eq!(finished_outputs(&work), ["a.txt", "video/d.txt"]);
 }
 
 #[test]
@@ -285,7 +293,7 @@ fn accept_takes_only_accepted_names() {
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).accept(|name| !name.contains("frame")).run();
 
-    assert_eq!(finished_records(&work), ["a.txt", "b.png"]);
+    assert_eq!(finished_outputs(&work), ["a.txt", "b.png"]);
 }
 
 #[test]
@@ -297,7 +305,7 @@ fn roots_select_root_folders() {
 
     work.walk(&[&first.path().to_path_buf(), &second_root], &WalkWorkArgs { roots: vec![second_root.clone()], ..create_args() }).run();
 
-    assert_eq!(work.finished.into_iter().collect::<Vec<_>>(), [Finished { root: second_root, records: vec!["b.txt".into()], changed: true }]);
+    assert_eq!(work.finished.into_iter().collect::<Vec<_>>(), [Finished { root: second_root, loaded: Some(Vec::new()), outputs: vec!["b.txt".into()], complete: true }]);
 }
 
 #[test]
@@ -308,7 +316,7 @@ fn roots_match_case_and_resolved_folders() {
 
     work.walk(&[&root], &WalkWorkArgs { roots: vec![PathBuf::from(root.to_string_lossy().to_uppercase()).join(".")], ..create_args() }).run();
 
-    assert_eq!(finished_records(&work), ["a.txt"]);
+    assert_eq!(finished_outputs(&work), ["a.txt"]);
 }
 
 #[test]
@@ -330,7 +338,7 @@ fn failed_read_still_finishes_root() {
     work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
 
     assert_eq!(sorted(work.failed.iter().map(|(_, path)| path)), ["a.txt"]);
-    assert_eq!(finished_records(&work), ["b.txt"]);
+    assert_eq!(finished_outputs(&work), ["b.txt"]);
 }
 
 #[test]
@@ -341,7 +349,7 @@ fn failed_work_still_finishes_root() {
     work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
 
     assert_eq!(sorted(work.failed.iter().map(|(_, path)| path)), ["a.txt"]);
-    assert_eq!(finished_records(&work), ["b.txt"]);
+    assert_eq!(finished_outputs(&work), ["b.txt"]);
 }
 
 #[test]
@@ -358,18 +366,18 @@ fn load_error_fails_walk() {
 }
 
 #[test]
-fn empty_root_finishes_unchanged() {
+fn empty_root_finishes_with_no_outputs() {
     let dir = create_root(&[]);
     let work = TextFiles::default();
     let root = dir.path().to_path_buf();
 
     work.walk(&[&root], &create_args()).run();
 
-    assert_eq!(work.finished.into_iter().collect::<Vec<_>>(), [Finished { root, records: Vec::new(), changed: false }]);
+    assert_eq!(work.finished.into_iter().collect::<Vec<_>>(), [Finished { root, loaded: Some(Vec::new()), outputs: Vec::new(), complete: true }]);
 }
 
 #[test]
-fn checkpoints_processed_records_each_interval() {
+fn checkpoints_processed_outputs_each_interval() {
     let dir = create_root(&["a.txt", "b.txt"]);
     let work = TextFiles { slow: Some("b.txt"), ..TextFiles::default() };
 
@@ -385,6 +393,6 @@ fn checkpoints_every_file_count() {
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).checkpoint_every_files(2).run();
 
-    assert_eq!(sorted(work.checkpoints.iter().flat_map(|(_, records)| records)), ["a.txt", "b.txt"]);
-    assert_eq!(finished_records(&work), ["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(sorted(work.checkpoints.iter().flat_map(|(_, outputs)| outputs)), ["a.txt", "b.txt"]);
+    assert_eq!(finished_outputs(&work), ["a.txt", "b.txt", "c.txt"]);
 }

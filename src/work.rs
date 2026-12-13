@@ -11,52 +11,51 @@ use std::time::SystemTime;
 use crate::WalkWork;
 use crate::WalkWorkArgs;
 
-/// Work done on the files of some roots: the records an earlier run saved for each root, how to read and process one file, and what to do as the walk goes.
+/// Work done on the files of some roots: what a client loads for each root, how to tell a file already processed, how to read and process one file, and what to do as the walk goes.
 pub trait Work: Sync + Sized {
     /// Root to walk, such as a platform, with the path of its folder.
-    type Root: Sync + AsRef<Path>;
-    /// What a run saves for one file: loaded for the files done before, and returned by `work`.
-    type Record: Send + Sync;
+    type Root: AsRef<Path> + Sync;
+    /// What `load` gets for a root, such as the records an earlier run saved, checked by `is_processed` and handed back to `root_finished`.
+    type Loaded: Send;
     /// What `read` gets from one file for `work`, such as its bytes.
     type Content: Send;
-
-    /// Path of the file of a record, relative to the root folder, with `/` separators.
-    fn record_path(record: &Self::Record) -> &str;
-
-    /// Size in bytes of the file of a record when it was saved.
-    fn record_size(record: &Self::Record) -> u64;
+    /// What `work` returns for one file, such as its record.
+    type Output: Send;
 
     /// Creates a run of the work over the roots inside the selected root folders, with the walk, read and work threads, limit and overwrite of the arguments.
     fn walk<'env>(&'env self, roots: &'env [&'env Self::Root], args: &'env WalkWorkArgs) -> WalkWork<'env, Self> {
         WalkWork::new(self, roots, args)
     }
 
-    /// Loads on a walk thread the records an earlier run saved for a root.
-    fn load(&self, root: &Self::Root) -> anyhow::Result<Vec<Self::Record>>;
+    /// Loads on a walk thread what the client needs to tell the files of a root already processed; not called when the run overwrites.
+    fn load(&self, root: &Self::Root) -> anyhow::Result<Self::Loaded>;
+
+    /// Tells on a walk thread whether a file is already processed, so it is skipped; not called when the run overwrites.
+    fn is_processed(&self, loaded: &mut Self::Loaded, task: &Task) -> anyhow::Result<bool>;
 
     /// Reads on a read thread the content of one file.
     fn read(&self, task: &Task) -> anyhow::Result<Self::Content>;
 
-    /// Processes on a worker thread one file and its content into its record.
-    fn work(&self, task: &Task, content: Self::Content) -> anyhow::Result<Self::Record>;
+    /// Processes on a worker thread one file and its content into its output.
+    fn work(&self, task: &Task, content: Self::Content) -> anyhow::Result<Self::Output>;
 
-    /// Called on a walk thread when a file has a record of the same size; does nothing by default.
+    /// Called on a walk thread when `is_processed` tells a file is already processed; does nothing by default.
     fn file_skipped(&self, _task: &Task) {}
 
-    /// Called on a read or worker thread when a file failed to read or process.
-    fn file_failed(&self, task: &Task, error: anyhow::Error);
+    /// Called on a walk thread when `is_processed` failed, or on a read or worker thread when a file failed to read or process; does nothing by default.
+    fn file_failed(&self, _task: &Task, _error: anyhow::Error) {}
 
-    /// Called on a walk thread when `load` failed, so the root is not walked, or an entry could not be read, so the records of the files not found are kept.
-    fn root_failed(&self, root: &Self::Root, error: anyhow::Error);
+    /// Called on a walk thread when `load` failed, so the root is not walked, or an entry could not be read, so the walk is not complete; does nothing by default.
+    fn root_failed(&self, _root: &Self::Root, _error: anyhow::Error) {}
 
-    /// Called on the calling thread at each checkpoint with the records of a root processed since the last one; does nothing by default.
-    fn root_checkpointed(&self, _root: &Self::Root, _records: &[Self::Record]) {}
+    /// Called on the calling thread at each checkpoint with the outputs of a root processed since the last one; does nothing by default.
+    fn root_checkpointed(&self, _root: &Self::Root, _outputs: &[Self::Output]) {}
 
-    /// Called on the calling thread once the walk of a root ended and every file came back, with the records kept and processed, and whether any file was processed or removed.
-    fn root_finished(&self, root: &Self::Root, records: Vec<Self::Record>, changed: bool);
+    /// Called on the calling thread once the walk of a root ended and every file came back, with what `load` got, `None` when the run overwrites, the outputs, and whether the walk listed every file; does nothing by default.
+    fn root_finished(&self, _root: &Self::Root, _loaded: Option<Self::Loaded>, _outputs: Vec<Self::Output>, _complete: bool) {}
 }
 
-/// File found by a walk: handed to the readers and then the workers, or skipped when a record of it with the same size was loaded.
+/// File found by a walk: handed to the readers and then the workers, or skipped when `Work::is_processed` tells it is already processed.
 #[derive(Clone)]
 pub struct Task {
     /// Path relative to the root folder, with `/` separators.

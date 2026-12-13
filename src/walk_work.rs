@@ -20,7 +20,7 @@ use crate::work::Queues;
 
 const WORK_QUEUED_PER_WORKER: usize = 4;
 
-/// Settings of a run, created by `Work::walk`: I/O threads shared by the walk, that lists the files of each selected root and submits the ones that need work, and the readers that read them; worker threads that process them; and the calling thread that hands the records back.
+/// Settings of a run, created by `Work::walk`: I/O threads shared by the walk, that lists the files of each selected root and submits the ones that need work, and the readers that read them; worker threads that process them; and the calling thread that hands the outputs back.
 pub struct WalkWork<'env, W: Work> {
     work: &'env W,
     roots: &'env [&'env W::Root],
@@ -93,7 +93,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
         WalkWork { max_work_queued: Some(count), ..self }
     }
 
-    /// Runs the walk, the readers and the workers on their own threads and hands the records back on the calling thread, until every root ends. The walk takes `threads_walk` I/O threads, half without it, and the readers the rest; a walk thread waiting on a full read queue lends its thread to the readers, and each walk thread gives its I/O thread to the readers once it runs out of roots.
+    /// Runs the walk, the readers and the workers on their own threads and hands the outputs back on the calling thread, until every root ends. The walk takes `threads_walk` I/O threads, half without it, and the readers the rest; a walk thread waiting on a full read queue lends its thread to the readers, and each walk thread gives its I/O thread to the readers once it runs out of roots.
     pub fn run(self) {
         let selection: Vec<PathBuf> = self.args.roots.iter().map(|root| resolve_folder(root)).collect();
         let queues = Arc::new(Queues::default());
@@ -179,7 +179,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
                             queues.work.pop();
                             let processed = work.work(&task, content);
                             let message = match processed {
-                                Ok(record) => Message::Processed { root, record },
+                                Ok(output) => Message::Processed { root, output },
                                 Err(error) => {
                                     work.file_failed(&task, error);
                                     Message::Failed { root }

@@ -10,12 +10,12 @@ use crate::walk::Walk;
 
 /// What the walker and the workers send to the calling thread.
 pub(crate) enum Message<W: Work> {
-    /// A worker processed a file into its record.
-    Processed { root: usize, record: W::Record },
+    /// A worker processed a file into its output.
+    Processed { root: usize, output: W::Output },
     /// A reader or worker failed to handle a file.
     Failed { root: usize },
     /// The walk of a root ended, with what it found.
-    Walked { root: usize, walk: Walk<W::Record> },
+    Walked { root: usize, walk: Walk<W::Loaded> },
 }
 
 /// When the run calls `root_checkpointed`: every interval, and for a root once this many of its files were processed since its last checkpoint.
@@ -24,11 +24,11 @@ pub(crate) struct Checkpoints {
     pub files: Option<usize>,
 }
 
-/// Roots being walked, on the calling thread: the records processed for each one, handed back at each checkpoint and once the root ends.
+/// Roots being walked, on the calling thread: the outputs processed for each one, handed back at each checkpoint and once the root ends.
 pub(crate) struct Runs<'env, W: Work> {
     work: &'env W,
     roots: &'env [&'env W::Root],
-    runs: HashMap<usize, RootRun<W::Record>>,
+    runs: HashMap<usize, RootRun<W::Loaded, W::Output>>,
 }
 
 impl<'env, W: Work> Runs<'env, W> {
@@ -64,9 +64,9 @@ impl<'env, W: Work> Runs<'env, W> {
 
             // track
             let root = match message {
-                Message::Processed { root, record } => {
+                Message::Processed { root, output } => {
                     let run = self.runs.entry(root).or_insert_with(RootRun::new);
-                    run.added.push(record);
+                    run.outputs.push(output);
                     run.returned += 1;
                     root
                 }
@@ -82,19 +82,16 @@ impl<'env, W: Work> Runs<'env, W> {
 
             // finish
             if self.runs.get(&root).is_some_and(RootRun::is_finished)
-                && let Some(RootRun { walk: Some(walk), added, .. }) = self.runs.remove(&root)
+                && let Some(RootRun { walk: Some(walk), outputs, .. }) = self.runs.remove(&root)
             {
-                let changed = walk.queued > 0 || walk.removed > 0;
-                let mut records = walk.kept;
-                records.extend(added);
-                self.work.root_finished(self.roots[root], records, changed);
+                self.work.root_finished(self.roots[root], walk.loaded, outputs, walk.coverage.complete());
                 continue;
             }
 
             // checkpoint files
             if let Some(files) = checkpoints.files
                 && let Some(run) = self.runs.get_mut(&root)
-                && run.added.len() - run.checkpointed >= files
+                && run.outputs.len() - run.checkpointed >= files
             {
                 run.checkpoint(self.work, self.roots[root]);
             }
@@ -102,25 +99,25 @@ impl<'env, W: Work> Runs<'env, W> {
     }
 }
 
-/// Progress of one root: what its walk found once it ended, the records processed, how many of them `root_checkpointed` already got, and how many submitted files came back.
-struct RootRun<R> {
-    walk: Option<Walk<R>>,
-    added: Vec<R>,
+/// Progress of one root: what its walk found once it ended, the outputs processed, how many of them `root_checkpointed` already got, and how many submitted files came back.
+struct RootRun<L, O> {
+    walk: Option<Walk<L>>,
+    outputs: Vec<O>,
     checkpointed: usize,
     returned: usize,
 }
 
-impl<R> RootRun<R> {
+impl<L, O> RootRun<L, O> {
     /// Creates the progress of a root before any of its messages.
     fn new() -> Self {
-        RootRun { walk: None, added: Vec::new(), checkpointed: 0, returned: 0 }
+        RootRun { walk: None, outputs: Vec::new(), checkpointed: 0, returned: 0 }
     }
 
-    /// Hands the records processed since the last checkpoint to `Work::root_checkpointed`, when there are any.
-    fn checkpoint<W: Work<Record = R>>(&mut self, work: &W, root: &W::Root) {
-        if self.checkpointed < self.added.len() {
-            work.root_checkpointed(root, &self.added[self.checkpointed..]);
-            self.checkpointed = self.added.len();
+    /// Hands the outputs processed since the last checkpoint to `Work::root_checkpointed`, when there are any.
+    fn checkpoint<W: Work<Output = O>>(&mut self, work: &W, root: &W::Root) {
+        if self.checkpointed < self.outputs.len() {
+            work.root_checkpointed(root, &self.outputs[self.checkpointed..]);
+            self.checkpointed = self.outputs.len();
         }
     }
 

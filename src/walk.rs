@@ -16,16 +16,15 @@ use crate::Task;
 use crate::Work;
 use crate::runs::Message;
 use crate::slots::Slots;
-use crate::tracking::Tracking;
 use crate::work::Queues;
 
 const PATH_CAPACITY: usize = 512;
 
-/// What the walk of a root found: the records to keep, how many missing files it removed, and how many files it submitted.
-pub(crate) struct Walk<R> {
-    pub kept: Vec<R>,
-    pub removed: usize,
+/// What the walk of a root found: what `Work::load` got, `None` when the run overwrites, how many files it submitted, and how much of the root it listed.
+pub(crate) struct Walk<L> {
+    pub loaded: Option<L>,
     pub queued: usize,
+    pub coverage: WalkCoverage,
 }
 
 /// How much of a root a walk listed.
@@ -43,9 +42,9 @@ impl WalkCoverage {
         if !failed && !stopped { WalkCoverage::Complete } else { WalkCoverage::Partial }
     }
 
-    /// Tells whether the walk did not list every file.
-    pub fn partial(self) -> bool {
-        self == WalkCoverage::Partial
+    /// Tells whether the walk listed every file.
+    pub fn complete(self) -> bool {
+        self == WalkCoverage::Complete
     }
 }
 
@@ -87,7 +86,7 @@ pub(crate) struct Walker<'env, W: Work> {
 }
 
 impl<W: Work> Walker<'_, W> {
-    /// Walks the selected roots on `threads` threads, each taking the next root until the limit runs out or nobody listens, sending the walk of each root, or calling `root_failed` when its records could not be loaded. Each thread gives its I/O slot to the readers once it ends.
+    /// Walks the selected roots on `threads` threads, each taking the next root until the limit runs out or nobody listens, sending the walk of each root, or calling `root_failed` when `load` failed. Each thread gives its I/O slot to the readers once it ends.
     pub fn walk_roots(&self) {
         let next = AtomicUsize::new(0);
         thread::scope(|scope| {
@@ -114,16 +113,20 @@ impl<W: Work> Walker<'_, W> {
                             }
 
                             // load
-                            let tracking = match self.work.load(value) {
-                                Ok(records) => Tracking::<W>::from_records(records, self.overwrite),
-                                Err(error) => {
-                                    self.work.root_failed(value, error);
-                                    continue;
+                            let loaded = if self.overwrite {
+                                None
+                            } else {
+                                match self.work.load(value) {
+                                    Ok(loaded) => Some(loaded),
+                                    Err(error) => {
+                                        self.work.root_failed(value, error);
+                                        continue;
+                                    }
                                 }
                             };
 
                             // walk
-                            let walk = self.walk_root(root, value, tracking);
+                            let walk = self.walk_root(root, value, loaded);
                             if self.messages.send(Message::Walked { root, walk }).is_err() {
                                 break;
                             }
@@ -137,8 +140,8 @@ impl<W: Work> Walker<'_, W> {
         });
     }
 
-    /// Walks one root on the calling thread, skips the files with a record of the same size, and submits the other files it takes while the limit allows; returns the records to keep, how many it removed and how many it submitted.
-    fn walk_root(&self, root: usize, value: &W::Root, tracking: Tracking<W>) -> Walk<W::Record> {
+    /// Walks one root on the calling thread, skips the files `is_processed` tells are processed, and submits the other files it takes while the limit allows; returns what `load` got, how many files it submitted and how much of the root it listed.
+    fn walk_root(&self, root: usize, value: &W::Root, mut loaded: Option<W::Loaded>) -> Walk<W::Loaded> {
         // walk
         let folder = value.as_ref();
         let folders = self.folders;
@@ -199,10 +202,23 @@ impl<W: Work> Walker<'_, W> {
             task.path.as_mut_os_string().clear();
             task.path.as_mut_os_string().push(found.path());
 
-            // skip done
-            if tracking.mark_unchanged(&task.relative, task.size) {
-                self.work.file_skipped(&task);
-                continue;
+            // skip processed
+            if self.remaining.load(Ordering::Relaxed) == 0 {
+                stopped = true;
+                break;
+            }
+            if let Some(loaded) = &mut loaded {
+                match self.work.is_processed(loaded, &task) {
+                    Ok(true) => {
+                        self.work.file_skipped(&task);
+                        continue;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        self.work.file_failed(&task, error);
+                        continue;
+                    }
+                }
             }
 
             // submit
@@ -227,12 +243,11 @@ impl<W: Work> Walker<'_, W> {
                 stopped = true;
                 break;
             }
-            tracking.mark_replaced(&task.relative);
             queued += 1;
         }
 
         // report
-        tracking.into_walk(queued, WalkCoverage::from_walk(failed, stopped))
+        Walk { loaded, queued, coverage: WalkCoverage::from_walk(failed, stopped) }
     }
 }
 

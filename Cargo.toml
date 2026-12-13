@@ -1,6 +1,6 @@
 [package]
 name = "walk-work"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Walks folders in parallel, hands the files that need work to read threads and then to worker threads, and calls the work back with what happened"
 license = "MIT"
