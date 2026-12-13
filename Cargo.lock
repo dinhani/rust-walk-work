@@ -853,6 +853,7 @@ dependencies = [
  "nfs3_types",
  "parking_lot",
  "smol",
+ "socket2",
  "tempfile",
 ]
 

@@ -2,6 +2,8 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::net::IpAddr;
+use std::net::Ipv4Addr;
+use std::net::Ipv6Addr;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 use std::ops::RangeInclusive;
@@ -24,7 +26,6 @@ use nfs3_client::Nfs3ConnectionBuilder;
 use nfs3_client::PortmapperClient;
 use nfs3_client::RpcError;
 use nfs3_client::net::Connector;
-use nfs3_client::smol::SmolConnector;
 use nfs3_client::smol::SmolIo;
 use nfs3_types::mount;
 use nfs3_types::mount::mountstat3;
@@ -48,7 +49,12 @@ use nfs3_types::portmap;
 use nfs3_types::rpc::auth_unix;
 use nfs3_types::rpc::opaque_auth;
 use parking_lot::Mutex;
+use smol::Async;
 use smol::net::TcpStream;
+use socket2::Domain;
+use socket2::Protocol;
+use socket2::Socket;
+use socket2::Type;
 
 use crate::Task;
 use crate::Work;
@@ -331,7 +337,7 @@ impl NfsServer {
         smol::block_on(async {
             // ports
             let mut portmapper =
-                PortmapperClient::new(SmolConnector.connect(SocketAddr::new(address, portmap::PMAP_PORT)).await.with_context(|| format!("connecting to the portmapper of {}", url.host))?);
+                PortmapperClient::new(NodelayConnector.connect(SocketAddr::new(address, portmap::PMAP_PORT)).await.with_context(|| format!("connecting to the portmapper of {}", url.host))?);
             let mount_port = portmapper.getport(mount::PROGRAM, mount::VERSION, portmap::IPPROTO_TCP).await.with_context(|| format!("finding the mount port of {}", url.host))?;
             let nfs_port = match url.port {
                 Some(port) => port,
@@ -386,7 +392,7 @@ impl NfsServer {
 
     /// Mounts a path of the server with the ports and source port found when connecting.
     async fn connect_mount(&self, path: &str) -> Result<Nfs3Connection<Io>, ConnectError> {
-        Nfs3ConnectionBuilder::new(SmolConnector, self.address.to_string(), path)
+        Nfs3ConnectionBuilder::new(NodelayConnector, self.address.to_string(), path)
             .mount_port(self.mount_port)
             .nfs3_port(self.nfs_port)
             .connect_from_privileged_port(self.source_port == SourcePort::Privileged)
@@ -441,17 +447,45 @@ impl SourcePort {
     /// Opens a TCP connection to an address from this kind of port, skipping the privileged ports in use.
     async fn connect(self, address: SocketAddr) -> io::Result<Io> {
         match self {
-            SourcePort::Any => SmolConnector.connect(address).await,
+            SourcePort::Any => NodelayConnector.connect(address).await,
             SourcePort::Privileged => {
                 for port in PRIVILEGED_PORTS.rev() {
-                    match SmolConnector.connect_with_port(address, port).await {
-                        Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+                    match NodelayConnector.connect_with_port(address, port).await {
+                        Err(error) if matches!(error.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::AddrNotAvailable) => continue,
                         connected => return connected,
                     }
                 }
                 Err(io::Error::new(io::ErrorKind::AddrInUse, "every privileged port is in use"))
             }
         }
+    }
+}
+
+/// Opens TCP connections with `TCP_NODELAY` set, so each call is sent at once.
+struct NodelayConnector;
+
+impl Connector for NodelayConnector {
+    type Connection = Io;
+
+    /// Connects to an address from a port the system picks.
+    async fn connect(&self, address: SocketAddr) -> io::Result<Io> {
+        let stream = TcpStream::connect(address).await?;
+        stream.set_nodelay(true)?;
+        Ok(SmolIo::new(stream))
+    }
+
+    /// Connects to an address from a local port, failing with `AddrInUse` when the port is taken.
+    async fn connect_with_port(&self, address: SocketAddr, local_port: u16) -> io::Result<Io> {
+        // bind
+        let unspecified: IpAddr = if address.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+        let socket = Socket::new(Domain::for_address(address), Type::STREAM, Some(Protocol::TCP))?;
+        socket.set_tcp_nodelay(true)?;
+        socket.bind(&SocketAddr::new(unspecified, local_port).into())?;
+
+        // connect
+        let socket = smol::unblock(move || socket.connect(&address.into()).map(|()| socket)).await?;
+        let stream = Async::new(std::net::TcpStream::from(socket))?;
+        Ok(SmolIo::new(TcpStream::from(stream)))
     }
 }
 
@@ -514,25 +548,27 @@ pub(crate) struct NfsFile {
 }
 
 impl NfsFile {
-    /// Reads `len` bytes of the file from `offset`, fewer when it ends before, in reads of the largest size the export takes; `size` is the size the walk found, to reserve the bytes.
+    /// Reads `len` bytes of the file from `offset`, fewer when it ends before, in reads of the largest size the export takes on one connection; `size` is the size the walk found, to reserve the bytes.
     pub fn read(&self, offset: u64, len: usize, size: u64) -> anyhow::Result<Vec<u8>> {
-        let mut bytes = Vec::with_capacity(len.min(usize::try_from(size.saturating_sub(offset)).unwrap_or(usize::MAX)));
-        while bytes.len() < len {
-            let position = offset + bytes.len() as u64;
-            let args = READ3args { file: self.handle.clone(), offset: position, count: self.export.read_size.min(u32::try_from(len - bytes.len()).unwrap_or(u32::MAX)) };
-            let read = match self.export.server.call(async |client| client.read(&args).await)? {
-                Nfs3Result::Ok(read) => read,
-                Nfs3Result::Err((status, _)) => bail!("reading at {position}: {status}"),
-            };
-            bytes.extend_from_slice(read.data.as_ref());
-            if read.eof {
-                break;
+        self.export.server.call(async |client| {
+            let mut bytes = Vec::with_capacity(len.min(usize::try_from(size.saturating_sub(offset)).unwrap_or(usize::MAX)));
+            while bytes.len() < len {
+                let position = offset + bytes.len() as u64;
+                let args = READ3args { file: self.handle.clone(), offset: position, count: self.export.read_size.min(u32::try_from(len - bytes.len()).unwrap_or(u32::MAX)) };
+                let read = match client.read(&args).await? {
+                    Nfs3Result::Ok(read) => read,
+                    Nfs3Result::Err((status, _)) => return Ok(Err(anyhow!("reading at {position}: {status}"))),
+                };
+                bytes.extend_from_slice(read.data.as_ref());
+                if read.eof {
+                    break;
+                }
+                if read.data.is_empty() {
+                    return Ok(Err(anyhow!("reading at {position}: server returned no data before the end")));
+                }
             }
-            if read.data.is_empty() {
-                bail!("reading at {position}: server returned no data before the end");
-            }
-        }
-        Ok(bytes)
+            Ok(Ok(bytes))
+        })?
     }
 }
 

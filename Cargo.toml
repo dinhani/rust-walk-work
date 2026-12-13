@@ -17,10 +17,11 @@ nfs3_client = { version = "0.10", default-features = false, features = ["smol"],
 nfs3_types = { version = "0.6", optional = true }
 parking_lot = { version = "0.13", optional = true }
 smol = { version = "2", optional = true }
+socket2 = { version = "0.6", optional = true }
 
 [features]
 clap = ["dep:clap"]
-nfs = ["dep:nfs3_client", "dep:nfs3_types", "dep:parking_lot", "dep:smol"]
+nfs = ["dep:nfs3_client", "dep:nfs3_types", "dep:parking_lot", "dep:smol", "dep:socket2"]
 
 [dev-dependencies]
 boxcar = "0.2"
