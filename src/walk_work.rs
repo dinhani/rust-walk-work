@@ -128,63 +128,69 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 messages: messages_sender.clone(),
             };
             let slots = &slots;
-            scope.spawn(move || walker.walk_roots());
+            thread::Builder::new().name("walk".to_owned()).spawn_scoped(scope, move || walker.walk_roots()).expect("walk thread starts");
 
             // read
-            for _ in 0..threads_io {
+            for i in 0..threads_io {
                 let work = self.work;
                 let tasks = tasks_receiver.clone();
                 let files = files_sender.clone();
                 let messages = messages_sender.clone();
                 let queues = &queues;
-                scope.spawn(move || {
-                    for Submitted { root, task } in tasks {
-                        queues.read.pop();
-                        slots.take();
-                        let read = work.read(&task);
-                        slots.give();
-                        match read {
-                            Ok(content) => {
-                                queues.work.push();
-                                if files.send(ReadFile { root, task, content }).is_err() {
-                                    queues.work.pop();
-                                    return;
+                thread::Builder::new()
+                    .name(format!("read-{i}"))
+                    .spawn_scoped(scope, move || {
+                        for Submitted { root, task } in tasks {
+                            queues.read.pop();
+                            slots.take();
+                            let read = work.read(&task);
+                            slots.give();
+                            match read {
+                                Ok(content) => {
+                                    queues.work.push();
+                                    if files.send(ReadFile { root, task, content }).is_err() {
+                                        queues.work.pop();
+                                        return;
+                                    }
                                 }
-                            }
-                            Err(error) => {
-                                work.file_failed(&task, error);
-                                if messages.send(Message::Failed { root }).is_err() {
-                                    return;
+                                Err(error) => {
+                                    work.file_failed(&task, error);
+                                    if messages.send(Message::Failed { root }).is_err() {
+                                        return;
+                                    }
                                 }
                             }
                         }
-                    }
-                });
+                    })
+                    .expect("read thread starts");
             }
             drop(files_sender);
 
             // work
-            for _ in 0..self.args.threads_work.get() {
+            for i in 0..self.args.threads_work.get() {
                 let work = self.work;
                 let files = files_receiver.clone();
                 let messages = messages_sender.clone();
                 let queues = &queues;
-                scope.spawn(move || {
-                    for ReadFile { root, task, content } in files {
-                        queues.work.pop();
-                        let processed = work.work(&task, content);
-                        let message = match processed {
-                            Ok(record) => Message::Processed { root, record },
-                            Err(error) => {
-                                work.file_failed(&task, error);
-                                Message::Failed { root }
+                thread::Builder::new()
+                    .name(format!("work-{i}"))
+                    .spawn_scoped(scope, move || {
+                        for ReadFile { root, task, content } in files {
+                            queues.work.pop();
+                            let processed = work.work(&task, content);
+                            let message = match processed {
+                                Ok(record) => Message::Processed { root, record },
+                                Err(error) => {
+                                    work.file_failed(&task, error);
+                                    Message::Failed { root }
+                                }
+                            };
+                            if messages.send(message).is_err() {
+                                return;
                             }
-                        };
-                        if messages.send(message).is_err() {
-                            return;
                         }
-                    }
-                });
+                    })
+                    .expect("work thread starts");
             }
 
             // collect

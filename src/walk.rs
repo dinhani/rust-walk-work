@@ -91,45 +91,48 @@ impl<W: Work> Walker<'_, W> {
     pub fn walk_roots(&self) {
         let next = AtomicUsize::new(0);
         thread::scope(|scope| {
-            for _ in 0..self.threads.get() {
-                scope.spawn(|| {
-                    loop {
-                        // stop
-                        if self.remaining.load(Ordering::Relaxed) == 0 || self.closed.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let root = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(value) = self.roots.get(root) else {
-                            break;
-                        };
+            for i in 0..self.threads.get() {
+                thread::Builder::new()
+                    .name(format!("walk-{i}"))
+                    .spawn_scoped(scope, || {
+                        loop {
+                            // stop
+                            if self.remaining.load(Ordering::Relaxed) == 0 || self.closed.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let root = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(value) = self.roots.get(root) else {
+                                break;
+                            };
 
-                        // select
-                        if !self.selection.is_empty() {
-                            let folder = resolve_folder(value.as_ref());
-                            if !self.selection.iter().any(|selected| folder.starts_with(selected)) {
-                                continue;
+                            // select
+                            if !self.selection.is_empty() {
+                                let folder = resolve_folder(value.as_ref());
+                                if !self.selection.iter().any(|selected| folder.starts_with(selected)) {
+                                    continue;
+                                }
+                            }
+
+                            // load
+                            let tracking = match self.work.load(value) {
+                                Ok(records) => Tracking::<W>::from_records(records, self.overwrite),
+                                Err(error) => {
+                                    self.work.root_failed(value, error);
+                                    continue;
+                                }
+                            };
+
+                            // walk
+                            let walk = self.walk_root(root, value, tracking);
+                            if self.messages.send(Message::Walked { root, walk }).is_err() {
+                                break;
                             }
                         }
 
-                        // load
-                        let tracking = match self.work.load(value) {
-                            Ok(records) => Tracking::<W>::from_records(records, self.overwrite),
-                            Err(error) => {
-                                self.work.root_failed(value, error);
-                                continue;
-                            }
-                        };
-
-                        // walk
-                        let walk = self.walk_root(root, value, tracking);
-                        if self.messages.send(Message::Walked { root, walk }).is_err() {
-                            break;
-                        }
-                    }
-
-                    // release
-                    self.slots.give();
-                });
+                        // release
+                        self.slots.give();
+                    })
+                    .expect("walk thread starts");
             }
         });
     }
