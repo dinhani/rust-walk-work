@@ -138,7 +138,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 let messages = messages_sender.clone();
                 let queues = &queues;
                 thread::Builder::new()
-                    .name(format!("read-{i}"))
+                    .name(format!("read-{:03}", i + 1))
                     .spawn_scoped(scope, move || {
                         for Submitted { root, task } in tasks {
                             queues.read.pop();
@@ -173,7 +173,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 let messages = messages_sender.clone();
                 let queues = &queues;
                 thread::Builder::new()
-                    .name(format!("work-{i}"))
+                    .name(format!("work-{:03}", i + 1))
                     .spawn_scoped(scope, move || {
                         for ReadFile { root, task, content } in files {
                             queues.work.pop();

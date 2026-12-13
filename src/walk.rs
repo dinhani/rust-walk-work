@@ -93,7 +93,7 @@ impl<W: Work> Walker<'_, W> {
         thread::scope(|scope| {
             for i in 0..self.threads.get() {
                 thread::Builder::new()
-                    .name(format!("walk-{i}"))
+                    .name(format!("walk-{:03}", i + 1))
                     .spawn_scoped(scope, || {
                         loop {
                             // stop
