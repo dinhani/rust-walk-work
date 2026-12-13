@@ -58,7 +58,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
         WalkWork { folders, ..self }
     }
 
-    /// Skips the folders with these names at any depth, case ignored, and everything inside them.
+    /// Skips the folders with these names at any depth, case ignored, and everything inside them, on top of the Synology system folders every walk skips.
     pub fn skip_folders(self, skipped_folders: &'static [&'static str]) -> Self {
         WalkWork { skipped_folders, ..self }
     }

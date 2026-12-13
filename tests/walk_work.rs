@@ -288,12 +288,22 @@ fn folders_walk_only_those_folders() {
 
 #[test]
 fn skip_folders_leave_out_those_folders_at_any_depth() {
-    let dir = create_root(&["a.txt", "Frames/b.txt", "video/frames/c.txt", "video/d.txt"]);
+    let dir = create_root(&["a.txt", "Frames/b.txt", "video/frames/c.txt", "video/d.txt", "video/@eaDir/e.txt"]);
     let work = TextFiles::default();
 
     work.walk(&[&dir.path().to_path_buf()], &create_args()).skip_folders(&["frames"]).run();
 
     assert_eq!(finished_outputs(&work), ["a.txt", "video/d.txt"]);
+}
+
+#[test]
+fn synology_folders_are_skipped_without_skip_folders() {
+    let dir = create_root(&["a.txt", "@eaDir/a.txt/SYNOFILE_THUMB_M.jpg", "sub/@EADIR/b.txt", "#recycle/c.txt", "#snapshot/GMT-2026/d.txt", "sub/e.txt"]);
+    let work = TextFiles::default();
+
+    work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
+
+    assert_eq!(finished_outputs(&work), ["a.txt", "sub/e.txt"]);
 }
 
 #[test]

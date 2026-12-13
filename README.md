@@ -91,13 +91,15 @@ covers.walk(&platforms, &args)
 | Setting                  | Does                                                                                                      |
 | ------------------------ | --------------------------------------------------------------------------------------------------------- |
 | `folders`                | Walks only the root subfolders with these names, case ignored                                             |
-| `skip_folders`           | Skips the folders with these names at any depth, case ignored, and everything inside them                 |
+| `skip_folders`           | Skips the folders with these names at any depth, case ignored, and everything inside them, on top of the Synology system folders |
 | `extensions`             | Takes only the files with these extensions, case ignored                                                  |
 | `accept`                 | Takes only the files whose name the `fn` accepts                                                          |
 | `checkpoint_every`       | Calls `root_checkpointed` at this interval                                                                |
 | `checkpoint_every_files` | Calls `root_checkpointed` for a root once this many of its files were processed since its last checkpoint |
 | `max_read_queued`        | Holds at most this many files waiting for a reader, the walk lending its I/O threads while full; no limit without it |
 | `max_work_queued`        | Holds at most this many read files waiting for a worker; four per work thread without it                  |
+
+Every walk skips the Synology system folders that NFS shows and SMB hides: `@eaDir`, `#recycle` and `#snapshot`, at any depth, case ignored.
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 

@@ -20,6 +20,9 @@ use crate::work::Queues;
 
 const PATH_CAPACITY: usize = 512;
 
+/// Synology system folders that NFS shows and SMB hides, skipped in every walk.
+const SYNOLOGY_FOLDERS: [&str; 3] = ["@eaDir", "#recycle", "#snapshot"];
+
 /// What the walk of a root found: what `Work::load` got, `None` when the run overwrites, how many files it submitted, and how much of the root it listed.
 pub(crate) struct Walk<L> {
     pub loaded: Option<L>,
@@ -150,7 +153,7 @@ impl<W: Work> Walker<'_, W> {
             .hidden(true)
             .filter_entry(move |found| {
                 let directory = found.file_type().is_some_and(|kind| kind.is_dir());
-                if directory && found.depth() > 0 && skipped_folders.iter().any(|name| found.file_name().eq_ignore_ascii_case(name)) {
+                if directory && found.depth() > 0 && SYNOLOGY_FOLDERS.iter().chain(skipped_folders).any(|name| found.file_name().eq_ignore_ascii_case(name)) {
                     return false;
                 }
                 found.depth() != 1 || folders.is_empty() || (directory && folders.iter().any(|name| found.file_name().eq_ignore_ascii_case(name)))
