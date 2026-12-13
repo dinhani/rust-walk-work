@@ -20,6 +20,7 @@ struct TextFiles {
     slow: Option<&'static str>,
     processed: boxcar::Vec<String>,
     contents: boxcar::Vec<String>,
+    ranges: boxcar::Vec<Vec<u8>>,
     read_queued: boxcar::Vec<usize>,
     work_queued: boxcar::Vec<usize>,
     skipped: boxcar::Vec<String>,
@@ -54,7 +55,8 @@ impl Work for TextFiles {
             anyhow::bail!("failing read");
         }
         self.read_queued.push(task.read_queued());
-        Ok(fs::read_to_string(&task.path)?)
+        self.ranges.push(task.read_range(1, 5)?);
+        Ok(String::from_utf8(task.read()?)?)
     }
 
     fn work(&self, task: &Task, content: String) -> anyhow::Result<String> {
@@ -232,6 +234,17 @@ fn work_gets_read_content() {
     work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
 
     assert_eq!(work.contents.into_iter().collect::<Vec<_>>(), ["x"]);
+}
+
+#[test]
+fn read_range_gets_part_of_file() {
+    let dir = create_root(&["a.txt"]);
+    fs::write(dir.path().join("a.txt"), "hello world").unwrap();
+    let work = TextFiles::default();
+
+    work.walk(&[&dir.path().to_path_buf()], &create_args()).run();
+
+    assert_eq!(work.ranges.into_iter().collect::<Vec<_>>(), [b"ello ".to_vec()]);
 }
 
 #[test]

@@ -1,3 +1,6 @@
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -68,6 +71,20 @@ pub struct Task {
 }
 
 impl Task {
+    /// Reads the whole file.
+    pub fn read(&self) -> anyhow::Result<Vec<u8>> {
+        Ok(fs_err::read(&self.path)?)
+    }
+
+    /// Reads at most `len` bytes of the file from `offset`, fewer when the file ends first.
+    pub fn read_range(&self, offset: u64, len: usize) -> anyhow::Result<Vec<u8>> {
+        let mut content = Vec::with_capacity(len.min(self.size.saturating_sub(offset) as usize));
+        let mut file = fs_err::File::open(&self.path)?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.take(len as u64).read_to_end(&mut content)?;
+        Ok(content)
+    }
+
     /// Number of files waiting for a reader, not counting the ones being read.
     pub fn read_queued(&self) -> usize {
         self.queues.read.len()

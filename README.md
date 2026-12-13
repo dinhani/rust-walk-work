@@ -56,7 +56,7 @@ impl Work for CoverRendering {
     }
 
     fn read(&self, task: &Task) -> anyhow::Result<Vec<u8>> {
-        Ok(fs::read(&task.path)?)
+        task.read()
     }
 
     fn work(&self, task: &Task, pdf: Vec<u8>) -> anyhow::Result<Cover> {
@@ -106,7 +106,7 @@ covers.walk(&platforms, &args)
 
 `roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
 
-`Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, `read_queued()`, the number of files waiting for a reader, and `work_queued()`, the number of read files waiting for a worker. Neither counts the files being read or processed.
+`Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, `read()`, the whole file, `read_range(offset, len)`, at most `len` bytes from `offset`, `read_queued()`, the number of files waiting for a reader, and `work_queued()`, the number of read files waiting for a worker. Neither counts the files being read or processed.
 
 `roots` in the arguments match the root folders resolved and case ignored, so a relative path or a different case selects the same roots.
 
