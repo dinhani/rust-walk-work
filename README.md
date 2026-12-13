@@ -27,6 +27,8 @@ The work is a `Work` trait implementation. The library keeps no records: `load` 
 | `work`              | workers         | Processes one file and its content into its output                                            |
 | `file_skipped`      | walk            | Gets a file `is_processed` told is processed; optional                                        |
 | `file_failed`       | walk/readers/workers | Gets a file whose check, read or processing failed, with the error; optional             |
+| `root_started`      | walk            | Gets a root once its walk starts, after `load` or with `--overwrite`; optional                |
+| `root_walked`       | walk            | Gets a root once its walk ended, with how many files it submitted, before they come back; optional |
 | `root_failed`       | walk            | Gets a root whose `load` failed, so it is not walked, or whose entry could not be read; optional |
 | `root_checkpointed` | caller          | Gets the outputs of a root processed since its last checkpoint; optional                      |
 | `root_finished`     | caller          | Gets the loaded state and outputs of a root once its walk ended and every file came back; optional |

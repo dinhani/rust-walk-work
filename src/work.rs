@@ -45,6 +45,12 @@ pub trait Work: Sync + Sized {
     /// Called on a walk thread when `is_processed` failed, or on a read or worker thread when a file failed to read or process; does nothing by default.
     fn file_failed(&self, _task: &Task, _error: anyhow::Error) {}
 
+    /// Called on a walk thread once the walk of a root starts: after `load` succeeded, or without it when the run overwrites; does nothing by default.
+    fn root_started(&self, _root: &Self::Root) {}
+
+    /// Called on a walk thread once the walk of a root ended, with how many files it submitted, before they all came back; does nothing by default.
+    fn root_walked(&self, _root: &Self::Root, _queued: usize) {}
+
     /// Called on a walk thread when `load` failed, so the root is not walked, or an entry could not be read, so the walk is not complete; does nothing by default.
     fn root_failed(&self, _root: &Self::Root, _error: anyhow::Error) {}
 

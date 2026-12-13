@@ -28,6 +28,7 @@ struct TextFiles {
     skipped: boxcar::Vec<String>,
     failed: boxcar::Vec<String>,
     root_failed: boxcar::Vec<PathBuf>,
+    stages: boxcar::Vec<(&'static str, PathBuf)>,
     checkpoints: boxcar::Vec<Vec<String>>,
     finished: boxcar::Vec<Finished>,
 }
@@ -87,6 +88,14 @@ impl Work for TextFiles {
         self.failed.push(task.relative.clone());
     }
 
+    fn root_started(&self, root: &PathBuf) {
+        self.stages.push(("started", root.clone()));
+    }
+
+    fn root_walked(&self, root: &PathBuf, _queued: usize) {
+        self.stages.push(("walked", root.clone()));
+    }
+
     fn root_failed(&self, root: &PathBuf, _error: anyhow::Error) {
         self.root_failed.push(root.clone());
     }
@@ -96,6 +105,7 @@ impl Work for TextFiles {
     }
 
     fn root_finished(&self, root: &PathBuf, loaded: Option<Vec<String>>, outputs: Vec<String>, complete: bool) {
+        self.stages.push(("finished", root.clone()));
         self.finished.push(Finished { root: root.clone(), loaded: loaded.map(|done| sorted(done.iter())), outputs: sorted(outputs.iter()), complete });
     }
 }
@@ -363,6 +373,29 @@ fn load_error_fails_walk() {
 
     assert_eq!(work.root_failed.into_iter().collect::<Vec<_>>(), [missing]);
     assert_eq!(work.finished[0].root, root);
+}
+
+#[test]
+fn root_starts_then_walks_then_finishes() {
+    let dir = create_root(&["a.txt"]);
+    let work = TextFiles::default();
+    let missing = dir.path().join("missing");
+    let root = dir.path().to_path_buf();
+
+    work.walk(&[&missing, &root], &create_args()).extensions(&["txt"]).run();
+
+    assert_eq!(work.stages.into_iter().collect::<Vec<_>>(), [("started", root.clone()), ("walked", root.clone()), ("finished", root)]);
+}
+
+#[test]
+fn overwrite_still_starts_and_walks_root() {
+    let dir = create_root(&["a.txt"]);
+    let work = TextFiles::default();
+    let root = dir.path().to_path_buf();
+
+    work.walk(&[&root], &WalkWorkArgs { overwrite: true, ..create_args() }).run();
+
+    assert_eq!(work.stages.iter().map(|(_, (stage, _))| *stage).collect::<Vec<_>>(), ["started", "walked", "finished"]);
 }
 
 #[test]
