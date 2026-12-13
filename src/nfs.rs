@@ -11,6 +11,7 @@ use std::time::Duration;
 use std::time::SystemTime;
 
 use anyhow::Context;
+use anyhow::anyhow;
 use anyhow::bail;
 use crossbeam_channel::Receiver;
 use crossbeam_channel::Sender;
@@ -112,6 +113,11 @@ impl<W: Work> Walker<'_, W> {
                         break;
                     }
                 };
+                if page.reply.entries.is_empty() && !page.reply.eof {
+                    failed = true;
+                    self.work.root_failed(value, anyhow!("listing {prefix}{}: server returned an empty page before the end", folder.relative));
+                    break;
+                }
                 for entry in page.reply.entries.0 {
                     // filter entries
                     let entryplus3 { name, cookie: next, name_attributes, name_handle, .. } = entry;
@@ -371,6 +377,7 @@ impl NfsServer {
 
         // limits
         let read_size = match self.call(async |client| client.fsinfo(&FSINFO3args { fsroot: root.clone() }).await)? {
+            Nfs3Result::Ok(info) if info.rtmax == 0 => MAX_READ,
             Nfs3Result::Ok(info) => info.rtmax.min(MAX_READ),
             Nfs3Result::Err((status, _)) => bail!("reading the limits of {path} on {}: {status}", self.host),
         };
@@ -518,8 +525,11 @@ impl NfsFile {
                 Nfs3Result::Err((status, _)) => bail!("reading at {position}: {status}"),
             };
             bytes.extend_from_slice(read.data.as_ref());
-            if read.eof || read.data.is_empty() {
+            if read.eof {
                 break;
+            }
+            if read.data.is_empty() {
+                bail!("reading at {position}: server returned no data before the end");
             }
         }
         Ok(bytes)
