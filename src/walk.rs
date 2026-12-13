@@ -87,7 +87,7 @@ pub(crate) struct Walker<'env, W: Work> {
 }
 
 impl<W: Work> Walker<'_, W> {
-    /// Walks the selected roots on `threads` threads, each taking the next root until the limit runs out or nobody listens, sending the walk of each root, or calling `root_failed` when its records could not be loaded.
+    /// Walks the selected roots on `threads` threads, each taking the next root until the limit runs out or nobody listens, sending the walk of each root, or calling `root_failed` when its records could not be loaded. Each thread gives its I/O slot to the readers once it ends.
     pub fn walk_roots(&self) {
         let next = AtomicUsize::new(0);
         thread::scope(|scope| {
@@ -96,11 +96,11 @@ impl<W: Work> Walker<'_, W> {
                     loop {
                         // stop
                         if self.remaining.load(Ordering::Relaxed) == 0 || self.closed.load(Ordering::Relaxed) {
-                            return;
+                            break;
                         }
                         let root = next.fetch_add(1, Ordering::Relaxed);
                         let Some(value) = self.roots.get(root) else {
-                            return;
+                            break;
                         };
 
                         // select
@@ -123,9 +123,12 @@ impl<W: Work> Walker<'_, W> {
                         // walk
                         let walk = self.walk_root(root, value, tracking);
                         if self.messages.send(Message::Walked { root, walk }).is_err() {
-                            return;
+                            break;
                         }
                     }
+
+                    // release
+                    self.slots.give();
                 });
             }
         });

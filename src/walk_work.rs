@@ -93,7 +93,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
         WalkWork { max_work_queued: Some(count), ..self }
     }
 
-    /// Runs the walk, the readers and the workers on their own threads and hands the records back on the calling thread, until every root ends. The walk takes `threads_walk` I/O threads, half without it, and the readers the rest; a walk thread waiting on a full read queue lends its thread to the readers, and the readers take every I/O thread once the walk ends.
+    /// Runs the walk, the readers and the workers on their own threads and hands the records back on the calling thread, until every root ends. The walk takes `threads_walk` I/O threads, half without it, and the readers the rest; a walk thread waiting on a full read queue lends its thread to the readers, and each walk thread gives its I/O thread to the readers once it runs out of roots.
     pub fn run(self) {
         let selection: Vec<PathBuf> = self.args.roots.iter().map(|root| resolve_folder(root)).collect();
         let queues = Arc::new(Queues::default());
@@ -128,12 +128,7 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 messages: messages_sender.clone(),
             };
             let slots = &slots;
-            scope.spawn(move || {
-                walker.walk_roots();
-                for _ in 0..threads_walk.get() {
-                    slots.give();
-                }
-            });
+            scope.spawn(move || walker.walk_roots());
 
             // read
             for _ in 0..threads_io {
