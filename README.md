@@ -109,7 +109,7 @@ covers.walk(&platforms, &args)
 | `max_read_queued`        | Maximum files waiting to be read. No limit by default                        |
 | `max_work_queued`        | Maximum read files waiting to be processed. Four per work thread by default  |
 
-Names and extensions ignore case.
+Name and extension matches ignore case.
 
 The walk always skips the Synology folders `@eaDir`, `#recycle` and `#snapshot`.
 
