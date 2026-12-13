@@ -8,13 +8,10 @@ use std::time::Duration;
 
 use crate::WalkWorkArgs;
 use crate::Work;
-#[cfg(feature = "nfs")]
-use crate::nfs::NfsMounts;
 use crate::runs::Checkpoints;
 use crate::runs::Message;
 use crate::runs::Runs;
 use crate::slots::Slots;
-use crate::walk::Filter;
 use crate::walk::ReadFile;
 use crate::walk::Submitted;
 use crate::walk::Walker;
@@ -117,7 +114,10 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 work: self.work,
                 roots: self.roots,
                 selection: &selection,
-                filter: Filter { folders: self.folders, skipped_folders: self.skipped_folders, extensions: self.extensions, accept: self.accept },
+                folders: self.folders,
+                skipped_folders: self.skipped_folders,
+                extensions: self.extensions,
+                accept: self.accept,
                 threads: threads_walk,
                 overwrite: self.args.overwrite,
                 remaining: AtomicUsize::new(self.args.limit.map_or(usize::MAX, NonZeroUsize::get)),
@@ -126,8 +126,6 @@ impl<'env, W: Work> WalkWork<'env, W> {
                 slots: &slots,
                 tasks: tasks_sender,
                 messages: messages_sender.clone(),
-                #[cfg(feature = "nfs")]
-                nfs: NfsMounts::default(),
             };
             let slots = &slots;
             thread::Builder::new().name("walk".to_owned()).spawn_scoped(scope, move || walker.walk_roots()).expect("walk thread starts");

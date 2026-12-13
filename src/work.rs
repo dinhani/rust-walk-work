@@ -1,6 +1,3 @@
-use std::io::Read;
-use std::io::Seek;
-use std::io::SeekFrom;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,8 +7,6 @@ use std::time::SystemTime;
 
 use crate::WalkWork;
 use crate::WalkWorkArgs;
-#[cfg(feature = "nfs")]
-use crate::nfs::NfsFile;
 
 /// Work done on the files of some roots: the records an earlier run saved for each root, how to read and process one file, and what to do as the walk goes.
 pub trait Work: Sync + Sized {
@@ -63,40 +58,16 @@ pub trait Work: Sync + Sized {
 pub struct Task {
     /// Path relative to the root folder, with `/` separators.
     pub relative: String,
-    /// Path of the file on disk, or its `nfs://` URL.
+    /// Path of the file on disk.
     pub path: PathBuf,
     /// Size of the file in bytes.
     pub size: u64,
     /// Last modified time of the file.
     pub modified: SystemTime,
     pub(crate) queues: Arc<Queues>,
-    #[cfg(feature = "nfs")]
-    pub(crate) nfs: Option<NfsFile>,
 }
 
 impl Task {
-    /// Reads the whole file, from disk or over NFS.
-    pub fn read(&self) -> anyhow::Result<Vec<u8>> {
-        #[cfg(feature = "nfs")]
-        if let Some(file) = &self.nfs {
-            return file.read(0, usize::MAX, self.size);
-        }
-        Ok(fs_err::read(&self.path)?)
-    }
-
-    /// Reads `len` bytes of the file from `offset`, fewer when the file ends before, from disk or over NFS.
-    pub fn read_range(&self, offset: u64, len: usize) -> anyhow::Result<Vec<u8>> {
-        #[cfg(feature = "nfs")]
-        if let Some(file) = &self.nfs {
-            return file.read(offset, len, self.size);
-        }
-        let mut file = fs_err::File::open(&self.path)?;
-        file.seek(SeekFrom::Start(offset))?;
-        let mut bytes = Vec::with_capacity(len.min(usize::try_from(self.size.saturating_sub(offset)).unwrap_or(usize::MAX)));
-        file.take(u64::try_from(len).unwrap_or(u64::MAX)).read_to_end(&mut bytes)?;
-        Ok(bytes)
-    }
-
     /// Number of files waiting for a reader, not counting the ones being read.
     pub fn read_queued(&self) -> usize {
         self.queues.read.len()

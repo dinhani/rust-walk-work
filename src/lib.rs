@@ -1,6 +1,4 @@
 mod args;
-#[cfg(feature = "nfs")]
-mod nfs;
 mod runs;
 mod slots;
 mod tracking;
