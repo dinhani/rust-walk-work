@@ -1,5 +1,9 @@
 use std::num::NonZeroUsize;
+use std::path::Path;
 use std::path::PathBuf;
+
+use crate::walk::is_selected;
+use crate::walk::resolve_folder;
 
 /// Arguments of a run: the roots to walk, the I/O and work threads, whether to process files already done, and how many.
 #[cfg_attr(feature = "clap", derive(clap::Args))]
@@ -26,4 +30,12 @@ pub struct WalkWorkArgs {
     /// Process at most N files (testing).
     #[cfg_attr(feature = "clap", arg(short = 'n', long))]
     pub limit: Option<NonZeroUsize>,
+}
+
+impl WalkWorkArgs {
+    /// Tells whether a run with these arguments walks a root folder: every one without `roots`, else the ones inside one of them, compared resolved and case ignored.
+    pub fn selects(&self, folder: &Path) -> bool {
+        let selection: Vec<PathBuf> = self.roots.iter().map(|root| resolve_folder(root)).collect();
+        is_selected(&selection, folder)
+    }
 }

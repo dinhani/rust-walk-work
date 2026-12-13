@@ -330,6 +330,17 @@ fn roots_match_case_and_resolved_folders() {
 }
 
 #[test]
+fn args_select_the_roots_the_walk_selects() {
+    let first = create_root(&[]);
+    let second = create_root(&[]);
+    let args = WalkWorkArgs { roots: vec![PathBuf::from(second.path().to_string_lossy().to_uppercase())], ..create_args() };
+
+    assert!(!args.selects(first.path()));
+    assert!(args.selects(second.path()));
+    assert!(create_args().selects(first.path()));
+}
+
+#[test]
 fn handled_file_is_not_queued() {
     let dir = create_root(&["a.txt"]);
     let work = TextFiles::default();

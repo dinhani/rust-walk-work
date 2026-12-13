@@ -139,3 +139,5 @@ struct Args {
 | `--threads-work`    | Threads that process the files, the CPU count by default; the last one given wins        |
 | `-f`, `--overwrite` | Process every file, without calling `load` and `is_processed`                            |
 | `-n`, `--limit`     | Process at most N files                                                                  |
+
+`args.selects(folder)` tells whether the run walks a root folder, so a client can count or prepare only the roots the walk takes.

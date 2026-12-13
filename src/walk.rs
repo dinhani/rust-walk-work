@@ -105,11 +105,8 @@ impl<W: Work> Walker<'_, W> {
                             };
 
                             // select
-                            if !self.selection.is_empty() {
-                                let folder = resolve_folder(value.as_ref());
-                                if !self.selection.iter().any(|selected| folder.starts_with(selected)) {
-                                    continue;
-                                }
+                            if !is_selected(self.selection, value.as_ref()) {
+                                continue;
                             }
 
                             // load
@@ -251,6 +248,15 @@ impl<W: Work> Walker<'_, W> {
         // report
         Walk { loaded, queued, coverage: WalkCoverage::from_walk(failed, stopped) }
     }
+}
+
+/// Tells whether a root folder is inside one of the resolved selected folders, or whether there is no selection.
+pub(crate) fn is_selected(selection: &[PathBuf], folder: &Path) -> bool {
+    if selection.is_empty() {
+        return true;
+    }
+    let folder = resolve_folder(folder);
+    selection.iter().any(|selected| folder.starts_with(selected))
 }
 
 /// Folder resolved for comparing root folders: absolute, with links followed when it exists, and in lowercase.
