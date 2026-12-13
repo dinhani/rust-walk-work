@@ -8,23 +8,23 @@ use hashbrown::HashMap;
 use crate::Work;
 use crate::walk::Walk;
 
-/// What the walker and the workers send to the calling thread.
+/// Message sent to the calling thread.
 pub(crate) enum Message<W: Work> {
-    /// A worker processed a file into its output.
+    /// File processed.
     Processed { root: usize, output: W::Output },
-    /// A reader or worker failed to handle a file.
+    /// File failed.
     Failed { root: usize },
-    /// The walk of a root ended, with what it found.
+    /// Walk of a root ended.
     Walked { root: usize, walk: Walk<W::Loaded> },
 }
 
-/// When the run calls `root_checkpointed`: every interval, and for a root once this many of its files were processed since its last checkpoint.
+/// When to call `root_checkpointed`.
 pub(crate) struct Checkpoints {
     pub every: Option<Duration>,
     pub files: Option<usize>,
 }
 
-/// Roots being walked, on the calling thread: the outputs processed for each one, handed back at each checkpoint and once the root ends.
+/// Outputs of the roots being walked.
 pub(crate) struct Runs<'env, W: Work> {
     work: &'env W,
     roots: &'env [&'env W::Root],
@@ -32,12 +32,12 @@ pub(crate) struct Runs<'env, W: Work> {
 }
 
 impl<'env, W: Work> Runs<'env, W> {
-    /// Creates the runs of the roots before any message.
+    /// Creates empty runs.
     pub fn new(work: &'env W, roots: &'env [&'env W::Root]) -> Self {
         Runs { work, roots, runs: HashMap::new() }
     }
 
-    /// Receives the messages until the walker and every worker end, calling `root_checkpointed` every interval or file count and `root_finished` once a root ends.
+    /// Receives messages until all threads end, and calls `root_checkpointed` and `root_finished`.
     pub fn collect(mut self, messages: &Receiver<Message<W>>, checkpoints: &Checkpoints) {
         let mut checkpointed = Instant::now();
         loop {
@@ -99,7 +99,7 @@ impl<'env, W: Work> Runs<'env, W> {
     }
 }
 
-/// Progress of one root: what its walk found once it ended, the outputs processed, how many of them `root_checkpointed` already got, and how many submitted files came back.
+/// Progress of one root.
 struct RootRun<L, O> {
     walk: Option<Walk<L>>,
     outputs: Vec<O>,
@@ -108,12 +108,12 @@ struct RootRun<L, O> {
 }
 
 impl<L, O> RootRun<L, O> {
-    /// Creates the progress of a root before any of its messages.
+    /// Creates empty progress.
     fn new() -> Self {
         RootRun { walk: None, outputs: Vec::new(), checkpointed: 0, returned: 0 }
     }
 
-    /// Hands the outputs processed since the last checkpoint to `Work::root_checkpointed`, when there are any.
+    /// Calls `root_checkpointed` with the new outputs, if any.
     fn checkpoint<W: Work<Output = O>>(&mut self, work: &W, root: &W::Root) {
         if self.checkpointed < self.outputs.len() {
             work.root_checkpointed(root, &self.outputs[self.checkpointed..]);
@@ -121,7 +121,7 @@ impl<L, O> RootRun<L, O> {
         }
     }
 
-    /// Tells whether the walk ended and every file it submitted came back.
+    /// Returns whether the walk ended and all its files are done.
     fn is_finished(&self) -> bool {
         self.walk.as_ref().is_some_and(|walk| walk.queued == self.returned)
     }

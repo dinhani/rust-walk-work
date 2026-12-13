@@ -1,8 +1,18 @@
 # walk-work
 
-Walks folders in parallel, hands the files that need work to read threads and then to worker threads, and calls the work back with what happened.
+Rust library that walks folders, reads files and processes them in parallel.
 
-A run walks several roots at once, one per walk thread, reads the files, and processes what they read with `--threads-work` threads. The walk and the readers share `--threads-io` threads, so the disk never serves more than that many at once: while the walk runs, it takes `--threads-walk` of them, half by default, and the readers the rest. A walk thread waiting on a full read queue (`max_read_queued`) lends its thread to the readers, and each walk thread gives its I/O thread to the readers once it runs out of roots. For each root, the walk skips the files the work tells are already processed and submits the rest to the readers. Each reader hands the content of its file to the workers, so the disk and the processing have their own thread counts: few I/O threads keep a hard disk from thrashing while every CPU processes. The calling thread collects the outputs of each root and hands them back.
+Three stages:
+
+1. Walk: lists the files of each root. One root per walk thread.
+2. Read: reads each file.
+3. Work: processes the read content.
+
+Walk and read share `--threads-io` threads. The walk uses `--threads-walk` of them, half by default. Work uses `--threads-work` threads. Keep `--threads-io` low on hard disks and `--threads-work` at the CPU count.
+
+When a walk thread waits on a full read queue or has no roots left, a reader uses its thread.
+
+The library does not save, log or count anything. It calls the `Work` methods and the client does that.
 
 ## Install
 
@@ -13,25 +23,25 @@ walk-work = { git = "https://github.com/dinhani/rust-walk-work", tag = "v0.2.0" 
 
 ## Usage
 
-The work is a `Work` trait implementation. The library keeps no records: `load` gets what the client needs for a root, such as the records an earlier run saved, `is_processed` tells from it whether a file is already done, `work` returns an output from what `read` got, and `root_finished` gets the loaded state and the outputs back once the root ends, for the client to merge and save.
+Implement the `Work` trait:
 
-| Item                | Runs on         | Does                                                                                          |
-| ------------------- | --------------- | --------------------------------------------------------------------------------------------- |
-| `type Root`         |                 | What a root is, such as a platform, with its folder as `AsRef<Path>`                          |
-| `type Loaded`       |                 | What `load` gets for a root, such as the records saved before                                 |
-| `type Content`      |                 | What `read` gets from one file for `work`, such as its bytes; `()` to read in `work`          |
-| `type Output`       |                 | What `work` returns for one file, such as a metadata row; `()` when nothing is saved          |
-| `load`              | walk            | Returns the loaded state of a root; not called with `--overwrite`                             |
-| `is_processed`      | walk            | Tells from the loaded state whether a file is already processed; not called with `--overwrite` |
-| `read`              | readers         | Reads the content of one file                                                                 |
-| `work`              | workers         | Processes one file and its content into its output                                            |
-| `file_skipped`      | walk            | Gets a file `is_processed` told is processed; optional                                        |
-| `file_failed`       | walk/readers/workers | Gets a file whose check, read or processing failed, with the error; optional             |
-| `root_started`      | walk            | Gets a root once its walk starts, after `load` or with `--overwrite`; optional                |
-| `root_walked`       | walk            | Gets a root once its walk ended, with how many files it submitted, before they come back; optional |
-| `root_failed`       | walk            | Gets a root whose `load` failed, so it is not walked, or whose entry could not be read; optional |
-| `root_checkpointed` | caller          | Gets the outputs of a root processed since its last checkpoint; optional                      |
-| `root_finished`     | caller          | Gets the loaded state and outputs of a root once its walk ended and every file came back; optional |
+| Item                | Thread               | Does                                                                     |
+| ------------------- | -------------------- | ------------------------------------------------------------------------ |
+| `type Root`         |                      | Root to walk. Its folder comes from `AsRef<Path>`                        |
+| `type Loaded`       |                      | Return of `load`, such as saved records                                  |
+| `type Content`      |                      | Return of `read`, such as the file bytes. `()` to read in `work`         |
+| `type Output`       |                      | Return of `work`, such as a record. `()` when nothing is saved           |
+| `load`              | walk                 | Loads the state of a root. Not called with `--overwrite`                 |
+| `is_processed`      | walk                 | Returns whether a file is already processed. Not called with `--overwrite` |
+| `read`              | read                 | Reads a file                                                             |
+| `work`              | work                 | Processes a file                                                         |
+| `file_skipped`      | walk                 | Optional. File that `is_processed` skipped                               |
+| `file_failed`       | walk, read, work     | Optional. File whose `is_processed`, `read` or `work` failed             |
+| `root_started`      | walk                 | Optional. Root whose walk started                                        |
+| `root_walked`       | walk                 | Optional. Root whose walk ended, with the number of files queued         |
+| `root_failed`       | walk                 | Optional. Root whose `load` failed or whose walk hit an error            |
+| `root_checkpointed` | caller               | Optional. Outputs of a root since its last checkpoint                    |
+| `root_finished`     | caller               | Optional. Loaded state and outputs of a root after all its files are done |
 
 ```rust
 use walk_work::{Task, WalkWorkArgs, Work};
@@ -78,7 +88,7 @@ impl Work for CoverRendering {
 }
 ```
 
-`walk` creates a run over the roots with the run arguments; its settings are methods, and `run` walks until every root ends:
+Start a run with `walk`, set options, then call `run`:
 
 ```rust
 covers.walk(&platforms, &args)
@@ -88,38 +98,47 @@ covers.walk(&platforms, &args)
     .run();
 ```
 
-| Setting                  | Does                                                                                                      |
-| ------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `folders`                | Walks only the root subfolders with these names, case ignored                                             |
-| `skip_folders`           | Skips the folders with these names at any depth, case ignored, and everything inside them, on top of the Synology system folders |
-| `extensions`             | Takes only the files with these extensions, case ignored                                                  |
-| `accept`                 | Takes only the files whose name the `fn` accepts                                                          |
-| `checkpoint_every`       | Calls `root_checkpointed` at this interval                                                                |
-| `checkpoint_every_files` | Calls `root_checkpointed` for a root once this many of its files were processed since its last checkpoint |
-| `max_read_queued`        | Holds at most this many files waiting for a reader, the walk lending its I/O threads while full; no limit without it |
-| `max_work_queued`        | Holds at most this many read files waiting for a worker; four per work thread without it                  |
+| Option                   | Does                                                                         |
+| ------------------------ | ---------------------------------------------------------------------------- |
+| `folders`                | Walks only these subfolders of each root                                     |
+| `skip_folders`           | Skips folders with these names at any depth                                  |
+| `extensions`             | Takes only files with these extensions                                       |
+| `accept`                 | Takes only files whose name the function accepts                             |
+| `checkpoint_every`       | Calls `root_checkpointed` at this interval                                   |
+| `checkpoint_every_files` | Calls `root_checkpointed` after this many files of a root                    |
+| `max_read_queued`        | Maximum files waiting to be read. No limit by default                        |
+| `max_work_queued`        | Maximum read files waiting to be processed. Four per work thread by default  |
 
-Every walk skips the Synology system folders that NFS shows and SMB hides: `@eaDir`, `#recycle` and `#snapshot`, at any depth, case ignored.
+Names and extensions ignore case.
 
-`roots` is a slice of references, so a `Vec<&Platform>` filtered by the caller goes in as it is.
+The walk always skips the Synology folders `@eaDir`, `#recycle` and `#snapshot`.
 
-`Task` is the file: `relative` (path from the root, with `/`), `path`, `size`, `modified`, `read()`, the whole file, `read_range(offset, len)`, at most `len` bytes from `offset`, `read_queued()`, the number of files waiting for a reader, and `work_queued()`, the number of read files waiting for a worker. Neither counts the files being read or processed.
+`Task` fields and methods:
 
-`roots` in the arguments match the root folders resolved and case ignored, so a relative path or a different case selects the same roots.
+| Item              | Is                                        |
+| ----------------- | ----------------------------------------- |
+| `relative`        | Path from the root, with `/`              |
+| `path`            | Full path                                 |
+| `size`            | Size in bytes                             |
+| `modified`        | Last modified time                        |
+| `read()`          | Reads the file                            |
+| `read_range(offset, len)` | Reads up to `len` bytes from `offset` |
+| `read_queued()`   | Files waiting to be read                  |
+| `work_queued()`   | Read files waiting to be processed        |
 
-The library does not catch panics: a panic in a `Work` method ends the run.
+`root_finished` arguments:
 
-`root_finished` gets:
+| Argument   | Is                                                                              |
+| ---------- | ------------------------------------------------------------------------------- |
+| `loaded`   | Return of `load`, with the changes from `is_processed`. `None` with `--overwrite` |
+| `outputs`  | Outputs of the processed files                                                  |
+| `complete` | `false` when the walk hit an error or `--limit`, so some files were not seen     |
 
-| Argument   | Holds                                                                                                                       |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `loaded`   | What `load` got, after the changes `is_processed` made to it; `None` with `--overwrite`                                     |
-| `outputs`  | Outputs of the files processed                                                                                              |
-| `complete` | Whether the walk listed every file; `false` when an entry failed or the limit stopped it, so files not seen may still exist |
+A panic in a `Work` method ends the run.
 
 ## Arguments
 
-`WalkWorkArgs` holds the arguments of a run. With the `clap` feature, it flattens into a `clap` parser:
+`WalkWorkArgs` holds the run arguments. With the `clap` feature it can be flattened into a `clap` parser:
 
 ```toml
 walk-work = { git = "https://github.com/dinhani/rust-walk-work", tag = "v0.2.0", features = ["clap"] }
@@ -133,13 +152,15 @@ struct Args {
 }
 ```
 
-| Argument            | Does                                                                                     |
-| ------------------- | ---------------------------------------------------------------------------------------- |
-| `roots`             | Root folders to walk; a root is walked when its folder is inside one of them             |
-| `--threads-io`      | Threads that list and read the files, shared by the walk and the readers, the CPU count by default; the last one given wins |
-| `--threads-walk`    | I/O threads the walk takes while it runs, half of `--threads-io` by default; the readers take the rest; the last one given wins |
-| `--threads-work`    | Threads that process the files, the CPU count by default; the last one given wins        |
-| `-f`, `--overwrite` | Process every file, without calling `load` and `is_processed`                            |
-| `-n`, `--limit`     | Process at most N files                                                                  |
+| Argument            | Does                                                          |
+| ------------------- | ------------------------------------------------------------- |
+| `roots`             | Walks only the roots inside these folders. All roots by default |
+| `--threads-io`      | Walk and read threads. CPU count by default                   |
+| `--threads-walk`    | Walk threads, taken from `--threads-io`. Half by default      |
+| `--threads-work`    | Work threads. CPU count by default                            |
+| `-f`, `--overwrite` | Processes every file. Skips `load` and `is_processed`         |
+| `-n`, `--limit`     | Processes at most N files                                     |
 
-`args.selects(folder)` tells whether the run walks a root folder, so a client can count or prepare only the roots the walk takes.
+`roots` paths are resolved and compared ignoring case.
+
+`args.selects(folder)` returns whether the run walks a root folder.

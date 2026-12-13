@@ -20,7 +20,7 @@ use crate::work::Queues;
 
 const WORK_QUEUED_PER_WORKER: usize = 4;
 
-/// Settings of a run, created by `Work::walk`: I/O threads shared by the walk, that lists the files of each selected root and submits the ones that need work, and the readers that read them; worker threads that process them; and the calling thread that hands the outputs back.
+/// Run options. Created by `Work::walk`.
 pub struct WalkWork<'env, W: Work> {
     work: &'env W,
     roots: &'env [&'env W::Root],
@@ -36,7 +36,7 @@ pub struct WalkWork<'env, W: Work> {
 }
 
 impl<'env, W: Work> WalkWork<'env, W> {
-    /// Creates a run of the work over the roots with the arguments, walking every folder and taking every file.
+    /// Creates a run with no options.
     pub(crate) fn new(work: &'env W, roots: &'env [&'env W::Root], args: &'env WalkWorkArgs) -> Self {
         WalkWork {
             work,
@@ -53,47 +53,47 @@ impl<'env, W: Work> WalkWork<'env, W> {
         }
     }
 
-    /// Walks only the subfolders of each root with these names, case ignored, and everything inside them.
+    /// Walks only these subfolders of each root.
     pub fn folders(self, folders: &'static [&'static str]) -> Self {
         WalkWork { folders, ..self }
     }
 
-    /// Skips the folders with these names at any depth, case ignored, and everything inside them, on top of the Synology system folders every walk skips.
+    /// Skips folders with these names at any depth.
     pub fn skip_folders(self, skipped_folders: &'static [&'static str]) -> Self {
         WalkWork { skipped_folders, ..self }
     }
 
-    /// Takes only the files with these extensions, case ignored.
+    /// Takes only files with these extensions.
     pub fn extensions(self, extensions: &'static [&'static str]) -> Self {
         WalkWork { extensions, ..self }
     }
 
-    /// Takes only the files whose name the function accepts.
+    /// Takes only files whose name the function accepts.
     pub fn accept(self, accept: fn(&str) -> bool) -> Self {
         WalkWork { accept, ..self }
     }
 
-    /// Calls `Work::root_checkpointed` at this interval.
+    /// Calls `root_checkpointed` at this interval.
     pub fn checkpoint_every(self, interval: Duration) -> Self {
         WalkWork { checkpoint_every: Some(interval), ..self }
     }
 
-    /// Calls `Work::root_checkpointed` for a root once this many of its files were processed since its last checkpoint.
+    /// Calls `root_checkpointed` after this many files of a root.
     pub fn checkpoint_every_files(self, count: usize) -> Self {
         WalkWork { checkpoint_files: Some(count), ..self }
     }
 
-    /// Holds at most this many files waiting for a reader: the walk waits while the queue is full, and lends its I/O threads to the readers meanwhile. Without it the queue has no limit.
+    /// Maximum files waiting to be read. No limit by default.
     pub fn max_read_queued(self, count: usize) -> Self {
         WalkWork { max_read_queued: Some(count), ..self }
     }
 
-    /// Holds at most this many read files waiting for a worker: the readers wait while the queue is full. Without it the queue holds four files per work thread.
+    /// Maximum read files waiting to be processed. Four per work thread by default.
     pub fn max_work_queued(self, count: usize) -> Self {
         WalkWork { max_work_queued: Some(count), ..self }
     }
 
-    /// Runs the walk, the readers and the workers on their own threads and hands the outputs back on the calling thread, until every root ends. The walk takes `threads_walk` I/O threads, half without it, and the readers the rest; a walk thread waiting on a full read queue lends its thread to the readers, and each walk thread gives its I/O thread to the readers once it runs out of roots.
+    /// Runs the walk, read and work threads until every root is done.
     pub fn run(self) {
         let selection: Vec<PathBuf> = self.args.roots.iter().map(|root| resolve_folder(root)).collect();
         let queues = Arc::new(Queues::default());

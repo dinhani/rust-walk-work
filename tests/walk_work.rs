@@ -11,7 +11,7 @@ use walk_work::Work;
 
 const THREADS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
-/// Work over the files of a test root with some files done before, failing to check, read or process one, or slow on one, that records what the run called.
+/// Test work that records every call.
 #[derive(Default)]
 struct TextFiles {
     done: &'static [&'static str],
@@ -110,7 +110,7 @@ impl Work for TextFiles {
     }
 }
 
-/// What `root_finished` got for a root: the sorted done files `is_processed` did not find, its sorted outputs, and whether the walk listed every file.
+/// Arguments of a `root_finished` call.
 #[derive(Debug, PartialEq)]
 struct Finished {
     root: PathBuf,
@@ -130,19 +130,19 @@ fn create_root(files: &[&str]) -> TempDir {
     dir
 }
 
-/// Creates the arguments of a run with every root, the test threads, and no limit.
+/// Creates test arguments.
 fn create_args() -> WalkWorkArgs {
     WalkWorkArgs { roots: Vec::new(), threads_io: THREADS, threads_walk: None, threads_work: THREADS, overwrite: false, limit: None }
 }
 
-/// Sorted copy of the paths.
+/// Sorts the paths.
 fn sorted<'a>(paths: impl Iterator<Item = &'a String>) -> Vec<String> {
     let mut paths = paths.cloned().collect::<Vec<_>>();
     paths.sort_unstable();
     paths
 }
 
-/// Outputs of the only finished root.
+/// Outputs of the finished root.
 fn finished_outputs(work: &TextFiles) -> Vec<String> {
     assert_eq!(work.finished.count(), 1);
     work.finished[0].outputs.clone()

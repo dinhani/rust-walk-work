@@ -20,56 +20,56 @@ use crate::work::Queues;
 
 const PATH_CAPACITY: usize = 512;
 
-/// Synology system folders that NFS shows and SMB hides, skipped in every walk.
+/// Synology folders the walk always skips.
 const SYNOLOGY_FOLDERS: [&str; 3] = ["@eaDir", "#recycle", "#snapshot"];
 
-/// What the walk of a root found: what `Work::load` got, `None` when the run overwrites, how many files it submitted, and how much of the root it listed.
+/// Result of the walk of a root.
 pub(crate) struct Walk<L> {
     pub loaded: Option<L>,
     pub queued: usize,
     pub coverage: WalkCoverage,
 }
 
-/// How much of a root a walk listed.
+/// Whether the walk listed every file of a root.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WalkCoverage {
-    /// Every file.
+    /// Listed every file.
     Complete,
-    /// Part of the files, because entries failed or the walk stopped early.
+    /// Missed files because of an error or the limit.
     Partial,
 }
 
 impl WalkCoverage {
-    /// Coverage of a walk from whether an entry failed and whether it stopped early.
+    /// Creates the coverage from the walk errors and stop.
     fn from_walk(failed: bool, stopped: bool) -> Self {
         if !failed && !stopped { WalkCoverage::Complete } else { WalkCoverage::Partial }
     }
 
-    /// Tells whether the walk listed every file.
+    /// Returns whether the walk listed every file.
     pub fn complete(self) -> bool {
         self == WalkCoverage::Complete
     }
 }
 
-/// File sent to the readers, with the position of its root.
+/// File sent to the readers.
 pub(crate) struct Submitted {
-    /// Position of the root in the roots.
+    /// Root index.
     pub root: usize,
-    /// File to read.
+    /// File.
     pub task: Task,
 }
 
-/// File read and sent to the workers, with the position of its root and its content.
+/// File sent to the workers.
 pub(crate) struct ReadFile<C> {
-    /// Position of the root in the roots.
+    /// Root index.
     pub root: usize,
-    /// File to process.
+    /// File.
     pub task: Task,
-    /// What `Work::read` got from the file.
+    /// Return of `read`.
     pub content: C,
 }
 
-/// Walk of the roots on several threads, each taking the next root and walking it alone, that submits the files that need work to the readers.
+/// Walks the roots and sends files to the readers.
 pub(crate) struct Walker<'env, W: Work> {
     pub work: &'env W,
     pub roots: &'env [&'env W::Root],
@@ -89,7 +89,7 @@ pub(crate) struct Walker<'env, W: Work> {
 }
 
 impl<W: Work> Walker<'_, W> {
-    /// Walks the selected roots on `threads` threads, each taking the next root until the limit runs out or nobody listens, calling `root_started` and `root_walked` around the walk of each root and sending it, or calling `root_failed` when `load` failed. Each thread gives its I/O slot to the readers once it ends.
+    /// Walks the selected roots, one root per thread.
     pub fn walk_roots(&self) {
         let next = AtomicUsize::new(0);
         thread::scope(|scope| {
@@ -142,7 +142,7 @@ impl<W: Work> Walker<'_, W> {
         });
     }
 
-    /// Walks one root on the calling thread, skips the files `is_processed` tells are processed, and submits the other files it takes while the limit allows; returns what `load` got, how many files it submitted and how much of the root it listed.
+    /// Walks one root and sends its files to the readers.
     fn walk_root(&self, root: usize, value: &W::Root, mut loaded: Option<W::Loaded>) -> Walk<W::Loaded> {
         // walk
         let folder = value.as_ref();
@@ -253,7 +253,7 @@ impl<W: Work> Walker<'_, W> {
     }
 }
 
-/// Tells whether a root folder is inside one of the resolved selected folders, or whether there is no selection.
+/// Returns whether a root folder is selected.
 pub(crate) fn is_selected(selection: &[PathBuf], folder: &Path) -> bool {
     if selection.is_empty() {
         return true;
@@ -262,7 +262,7 @@ pub(crate) fn is_selected(selection: &[PathBuf], folder: &Path) -> bool {
     selection.iter().any(|selected| folder.starts_with(selected))
 }
 
-/// Folder resolved for comparing root folders: absolute, with links followed when it exists, and in lowercase.
+/// Resolves a folder to an absolute lowercase path.
 pub(crate) fn resolve_folder(folder: &Path) -> PathBuf {
     let resolved = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
     PathBuf::from(resolved.to_string_lossy().to_lowercase())

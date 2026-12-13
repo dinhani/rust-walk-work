@@ -1,14 +1,14 @@
 use crossbeam_channel::Receiver;
 use crossbeam_channel::Sender;
 
-/// I/O threads the readers may use at once, out of the ones the walk is not using.
+/// I/O threads free for the readers.
 pub(crate) struct Slots {
     free: Receiver<()>,
     returned: Sender<()>,
 }
 
 impl Slots {
-    /// Creates slots for at most `total` threads, with `free` of them free.
+    /// Creates `total` slots, `free` of them free.
     pub fn new(total: usize, free: usize) -> Self {
         let (returned, receiver) = crossbeam_channel::bounded(total);
         for _ in 0..free {
@@ -17,12 +17,12 @@ impl Slots {
         Slots { free: receiver, returned }
     }
 
-    /// Waits for a free slot and takes it.
+    /// Takes a free slot, waiting if none.
     pub fn take(&self) {
         self.free.recv().expect("sender held");
     }
 
-    /// Frees one slot.
+    /// Frees a slot.
     pub fn give(&self) {
         self.returned.send(()).expect("receiver held");
     }
